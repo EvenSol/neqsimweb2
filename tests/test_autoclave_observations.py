@@ -2,12 +2,47 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import matplotlib.pyplot as plt
 import numpy as np
 
 from pages.neqsim_co2_kinetics import (
     CARBON_STEEL_WET_CO2_KINETICS, AutoclaveExperiment, CO2ImpurityKineticsModel,
-    R_GAS, SPECIES_ATOM_COUNTS, _water_response,
+    MODEL_VERSION, R_GAS, SPECIES_ATOM_COUNTS, _water_response,
 )
+
+
+class PlotVersionTests(unittest.TestCase):
+    def setUp(self):
+        model = CO2ImpurityKineticsModel
+        flash = (20., 'liquid', dict.fromkeys(model.SPECIES, 1.))
+        with patch.object(model, '_calculate_srk_fugacities', return_value=flash):
+            self.run_case = AutoclaveExperiment(100., 50., 6.5, 5., 100.)
+            self.run_case.set_phases([(0., {'O2': 2., 'NO': 1.}), (1., {})], termination_hour=2.).run()
+
+    @patch.object(plt, 'show')
+    def test_version_above_axes_on_every_static_figure(self, _show):
+        for kind in ('reactants', 'products', 'surface_products', 'corrosion', 'ph', 'overview'):
+            with self.subTest(kind=kind):
+                fig, _ = (self.run_case.exp.plot_results() if kind == 'overview'
+                          else self.run_case.build_plot(kind))
+                self.addCleanup(plt.close, fig)
+                fig.canvas.draw()
+                label, = [t for t in fig.texts if t.get_text() == f'Model v{MODEL_VERSION}']
+                box = label.get_window_extent()
+                self.assertGreater(box.x0, 0.8 * fig.bbox.width)
+                self.assertLessEqual(box.x1, fig.bbox.width)
+                self.assertLessEqual(box.y1, fig.bbox.height)
+                self.assertGreater(box.y0, max(ax.get_tightbbox().y1 for ax in fig.axes))
+
+    def test_version_survives_reaction_step_selection_and_reset(self):
+        fig = self.run_case.build_plot('interactive reactions', show=False)
+        version = f'Model v{MODEL_VERSION}'
+        self.assertEqual(fig.layout.annotations[0].text, version)
+        for button in fig.layout.updatemenus[0].buttons:
+            annotations = button.args[0]['annotations']
+            self.assertEqual(sum(a['text'] == version for a in annotations), 1)
+            if button.label != 'Full run':
+                self.assertTrue(any(button.label in a['text'] for a in annotations))
 
 
 class SteelSurfaceTests(unittest.TestCase):

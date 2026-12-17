@@ -9,6 +9,7 @@ import re
 import sys
 from pathlib import Path
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -64,6 +65,7 @@ coefficients and residence time.
 
 The carbon-steel profile includes fitted surface and film kinetics. These
 predictions are for **screening purposes only**, not qualified design data.
+Each chart shows the model version in the upper-right corner.
 """)
 
 st.divider()
@@ -281,7 +283,18 @@ else:
                        "Cold conditions slow water exchange. Circuit moisture is not reactor feed. "
                        "H₂S exposure increases contact and storage capacity. "
                        "The reactant plot below always shows the unfiltered reactor outlet.")
-            st.line_chart(values_df, x='time_hours', y=['H2O', 'H2O_analyser'])
+            water_chart = (
+                alt.Chart(values_df[['time_hours', 'H2O', 'H2O_analyser']])
+                .transform_fold(['H2O', 'H2O_analyser'], as_=['Signal', 'Water'])
+                .mark_line()
+                .encode(x=alt.X('time_hours:Q', title='Time (h)'),
+                        y=alt.Y('Water:Q', title='Water (ppm-mol)'), color='Signal:N',
+                        tooltip=['Signal:N', 'time_hours:Q', 'Water:Q'])
+                .properties(title=alt.TitleParams(text=_co2_kinetics.MODEL_LABEL, anchor='end',
+                                                  fontSize=13, fontWeight='normal'))
+                .interactive()
+            )
+            st.altair_chart(water_chart)
         st.caption(f"{len(values_df)} time points x {values_df.shape[1] - 1} species")
         fig, _ = autoclave.build_plot('reactant species')
         st.pyplot(fig)
