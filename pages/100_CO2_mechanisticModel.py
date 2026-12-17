@@ -58,12 +58,12 @@ with st.expander("ℹ️ About this model"):
 The reactor is modeled as a CSTR fed with CO2 plus trace impurities
 (H2S, SO2, NO2, NO, O2, H2O). Each row of the **feed schedule** below defines a new
 phase that starts at the given time and runs until the next row's start time (the
-last phase runs until **Termination hour**). Whenever pressure/temperature change
+last phase runs for **Final phase duration**). Whenever pressure/temperature change
 between phases, the SRK flash is re-evaluated, updating molar density, fugacity
 coefficients and residence time.
 
-The kinetic parameters are illustrative/uncalibrated and are provided for
-**screening purposes only**; they are not qualified design data.
+The carbon-steel profile includes fitted surface and film kinetics. These
+predictions are for **screening purposes only**, not qualified design data.
 """)
 
 st.divider()
@@ -77,24 +77,32 @@ with geom_col1:
     volume_ml = st.number_input("Volume [mL]", min_value=1.0, value=330.0, step=10.0)
 with geom_col2:
     diameter_cm = st.number_input("Inner diameter [cm]", min_value=0.1, value=6.5, step=0.1)
-    material = st.selectbox("Material", MATERIALS, index=MATERIALS.index('inert'))
+    material = st.selectbox("Material", MATERIALS, index=MATERIALS.index('carbon_steel'))
 with geom_col3:
-    coupon_diameter_cm = st.number_input("Coupon diameter [cm]", min_value=0.0, value=3.0, step=0.5)
-    coupon_thickness_mm = st.number_input("Coupon thickness [mm]", min_value=0.0, value=5.0, step=0.5)
+    coupon_diameter_cm = st.number_input("Coupon diameter [cm]", min_value=0.0, value=2.5, step=0.5)
+    coupon_thickness_mm = st.number_input("Coupon thickness [mm]", min_value=0.0, value=3.0, step=0.5)
 
 st.subheader("2️⃣ Feed schedule")
-st.caption("One row per phase. Feed concentrations are ppm-mol; leave at 0 for pure CO2.")
+st.caption("The vessel starts with pure CO₂ at the first row's pressure and temperature. "
+           "Enter feed concentrations in ppm-mol; zero means no dosing.")
 
 FEED_COLUMNS = (
     ['Start (h)', 'Pressure (bar)', 'Temperature (C)', 'Mass flow (g/h)']
     + [f'{sp} (ppm)' for sp in FEED_SPECIES] + ['Label']
 )
 
+DEFAULT_FEED = {
+    'Start (h)': 0.0, 'Pressure (bar)': 15.0, 'Temperature (C)': -29.0, 'Mass flow (g/h)': 50.0,
+    **{f'{sp} (ppm)': 0.0 for sp in FEED_SPECIES}, 'Label': '',
+}
+
 if 'co2mm_feed_df' not in st.session_state:
-    st.session_state.co2mm_feed_df = pd.DataFrame({
-        col: pd.Series(dtype=('object' if col == 'Label' else 'float64'))
-        for col in FEED_COLUMNS
-    })
+    st.session_state.co2mm_feed_df = pd.DataFrame([DEFAULT_FEED])
+
+final_duration = st.number_input(
+    "Final phase duration [h]", min_value=0.01, value=140.0, step=1.0,
+    help="Added to the last start time. Set to 50 h to reproduce the previous end-time rule.",
+)
 
 with st.expander("📋 Paste from Excel (replaces the whole table)"):
     st.caption("Copy a cell range from Excel with columns in this exact order: "
@@ -102,7 +110,7 @@ with st.expander("📋 Paste from Excel (replaces the whole table)"):
                "whatever is currently in the table. Header rows are detected and skipped "
                "automatically, so you can copy your Excel headers along with the data.")
     pasted_text = st.text_area("Pasted range", key='co2mm_paste_area', height=120,
-                                placeholder="0\t30\t2\t47\t0\t0\t0\t0\t0\t0\tInitial CO2")
+                                placeholder="0\t15\t-29\t50\t0\t0\t0\t0\t0\t0\tInitial CO2")
     if st.button("Load pasted data", key='co2mm_load_paste'):
         parsed_rows = []
         skipped_header_lines = 0
@@ -150,12 +158,13 @@ with st.expander("📋 Paste from Excel (replaces the whole table)"):
             st.warning("No numeric data rows detected in the pasted text.")
 
 column_config = {
-    'Start (h)': st.column_config.NumberColumn('Start (h)', min_value=0.0, format="%.2f", default=0.0),
+    'Start (h)': st.column_config.NumberColumn('Start (h)', min_value=0.0, format="%.2f", required=True),
     'Pressure (bar)': st.column_config.NumberColumn('Pressure (bar)', min_value=0.0, format="%.2f",
-                                                     default=0.0),
-    'Temperature (C)': st.column_config.NumberColumn('Temperature (°C)', format="%.2f", default=0.0),
+                                                     default=DEFAULT_FEED['Pressure (bar)']),
+    'Temperature (C)': st.column_config.NumberColumn('Temperature (°C)', format="%.2f",
+                                                     default=DEFAULT_FEED['Temperature (C)']),
     'Mass flow (g/h)': st.column_config.NumberColumn('Mass flow (g/h)', min_value=0.0, format="%.2f",
-                                                      default=0.0),
+                                                      default=DEFAULT_FEED['Mass flow (g/h)']),
     'Label': st.column_config.TextColumn('Label', default=''),
 }
 for sp in FEED_SPECIES:
@@ -174,7 +183,12 @@ _row_defaults = {col: ('' if col == 'Label' else 0.0) for col in FEED_COLUMNS}
 feed_df = feed_df.fillna(_row_defaults)
 
 if st.button("➕ Add row", key='co2mm_add_row'):
-    new_row = {col: ('' if col == 'Label' else 0.0) for col in FEED_COLUMNS}
+    new_row = DEFAULT_FEED.copy()
+    if not feed_df.empty:
+        last = feed_df.loc[feed_df['Start (h)'].idxmax()]
+        new_row['Start (h)'] = last['Start (h)'] + final_duration
+        for col in FEED_COLUMNS[1:4]:
+            new_row[col] = last[col]
     st.session_state.co2mm_feed_df = pd.concat(
         [feed_df, pd.DataFrame([new_row])], ignore_index=True)
     st.rerun()
@@ -204,7 +218,7 @@ if run_clicked:
         st.warning("Add at least one feed-schedule row before running.")
     else:
         first = phases_feed[0][1]
-        termination_hour = phases_feed[-1][0] + 50.0
+        termination_hour = phases_feed[-1][0] + final_duration
         try:
             with st.spinner("Running mechanistic simulation..."):
                 autoclave = AutoclaveExperiment(
@@ -255,6 +269,19 @@ else:
 
     with tab_species:
         values_df = autoclave.get_values()
+        area = st.number_input("Effective water-contact area [cm²]", min_value=0.0, value=0.0,
+                               help="Optional analyser response. Use 0 when circuit area is unknown. "
+                                    "This is not the coupon area.")
+        if area:
+            dry = st.checkbox("Initially dry analyser circuit", value=False,
+                              help="Select for a pre-dried circuit. Otherwise a subzero start assumes "
+                                   "finite residual moisture on slow-exchanging sites.")
+            values_df['H2O_analyser'] = autoclave.get_outlet_ppm(area, dry_circuit=dry)['H2O']
+            st.caption("Water [ppm-mol] vs hours: reactor and estimated analyser signal. "
+                       "Cold conditions slow water exchange. Circuit moisture is not reactor feed. "
+                       "H₂S exposure increases contact and storage capacity. "
+                       "The reactant plot below always shows the unfiltered reactor outlet.")
+            st.line_chart(values_df, x='time_hours', y=['H2O', 'H2O_analyser'])
         st.caption(f"{len(values_df)} time points x {values_df.shape[1] - 1} species")
         fig, _ = autoclave.build_plot('reactant species')
         st.pyplot(fig)
@@ -278,6 +305,10 @@ else:
 
     with tab_surface:
         surface_df = autoclave.get_surface_data()
+        if surface_df['FilmWater_umol'].max() > 0:
+            st.caption("FilmWater_umol estimates water retained in the reactor, not the total liquid volume "
+                       "or water held in the analyser circuit. The model assumes fresh acid films promote "
+                       "NO oxidation and nitrate formation, with limited SO₂ transfer as water accumulates.")
         st.metric("End-of-run corrosion rate [mm/yr]", f"{surface_df['corrosion_rate_mm_yr'].iloc[-1]:.3f}")
         fig, _ = autoclave.build_plot('surface reaction products')
         st.pyplot(fig)
@@ -298,9 +329,14 @@ else:
     with tab_wash_ic:
         wash_mass_g = st.number_input("Autoclave wash mass [g]", min_value=1.0, value=30.0, step=5.0,
                                        key='co2mm_wash_mass')
-        wash_ic_df = autoclave.get_autoclave_wash_table(wash_mass_g=wash_mass_g)
+        steel = autoclave.material == 'carbon_steel' and autoclave.exp.model.wall_area_m2 > 0
+        recovery = steel and st.checkbox("Estimate recovered rinse ions", value=True)
+        st.caption("Empirical carbon-steel recovery, not a liquid inventory. Ammonia formation and "
+                   "paired sulfate/ammonium recovery in water-lean films are fitted hypotheses."
+                   if recovery else "Cumulative formation equivalents, not measured rinse recovery.")
+        wash_ic_df = autoclave.get_autoclave_wash_table(wash_mass_g=wash_mass_g, recovery=recovery)
         st.dataframe(wash_ic_df.iloc[::max(len(wash_ic_df) // 200, 1)], hide_index=True,
                       column_config=_numeric_column_config(wash_ic_df))
         st.markdown("**End-of-run IC-style summary**")
-        wash_summary = autoclave.get_autoclave_wash_summary(wash_mass_g=wash_mass_g)
+        wash_summary = autoclave.get_autoclave_wash_summary(wash_mass_g=wash_mass_g, recovery=recovery)
         st.dataframe(wash_summary, column_config=_numeric_column_config(wash_summary))
