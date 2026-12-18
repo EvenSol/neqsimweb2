@@ -27,6 +27,16 @@ else:
     SCIPY_IMPORT_ERROR = None
 
 
+MODEL_VERSION = '2.0.1'
+MODEL_LABEL = f'Model v{MODEL_VERSION}'
+
+
+def _layout_model_plot(fig):
+    """Reserve space above the axes so the version survives tight image exports."""
+    fig.suptitle(MODEL_LABEL, x=0.985, ha='right', fontsize=10, color='#526673')
+    fig.tight_layout()
+
+
 def _trapz(y, x):
     """Trapezoidal integration, tolerant of the numpy>=2.0 np.trapz->np.trapezoid rename."""
     integrator = getattr(np, 'trapezoid', None) or np.trapz
@@ -3322,10 +3332,10 @@ class CO2ImpurityReactorExperiment:
             ax2.axvline(cum_t, color='black', linestyle=':', linewidth=1.5, alpha=0.7)
             ax3.axvline(cum_t, color='black', linestyle=':', linewidth=1.5, alpha=0.7)
 
-        plt.tight_layout()
+        _layout_model_plot(fig)
 
         if save_path:
-            plt.savefig(save_path, dpi=300, bbox_inches='tight')
+            fig.savefig(save_path, dpi=300, bbox_inches='tight')
             print(f"Plot saved successfully to: {save_path}")
 
         return fig, (ax1, ax2, ax3)
@@ -4305,7 +4315,7 @@ class AutoclaveExperiment:
         ax.xaxis.set_major_locator(MaxNLocator(integer=True))
         ax.legend(lines, [l.get_label() for l in lines], loc='lower center',
                   bbox_to_anchor=(0.5, 1.14), ncol=5, frameon=True, fontsize=9)
-        plt.tight_layout()
+        _layout_model_plot(fig)
         plt.show()
         return fig, (ax, ax_r)
 
@@ -4325,7 +4335,7 @@ class AutoclaveExperiment:
         ax.set_ylabel('Concentration (ppm)')
         ax.set_xlim(0, t_h[-1])
         ax.legend(loc='upper left', ncol=5, frameon=True)
-        plt.tight_layout()
+        _layout_model_plot(fig)
         plt.show()
         return fig, ax
 
@@ -4354,7 +4364,7 @@ class AutoclaveExperiment:
                       f'(A = {area_cm2:.2f} cm$^2$, k$_{{wall,HNO_3}}$ = {k_wall:.1e} mol/(m$^2$ s ppm))')
         ax1.legend(loc='upper left', frameon=True)
         ax1.grid(True, alpha=0.3)
-        plt.tight_layout()
+        _layout_model_plot(fig)
         plt.show()
         return fig, ax1
 
@@ -4367,7 +4377,7 @@ class AutoclaveExperiment:
         self._shade_phases(ax, y_top=None)
         ax.grid(True, alpha=0.3)
         ax.set_title(f'Equivalent corrosion penetration rate\n{self._condition_string()}')
-        plt.tight_layout()
+        _layout_model_plot(fig)
         plt.show()
         return fig, ax
 
@@ -4388,7 +4398,7 @@ class AutoclaveExperiment:
         ax.set_title(f'Wash-water pH ({water_mass_g:g} g water, {wash_temp_C:g} \u00b0C, CO2 '
                      f'Henry\u2019s-law equilibrium + NH3/H2SO4/HNO3 fully retained)\n'
                      f'{self._condition_string()}')
-        plt.tight_layout()
+        _layout_model_plot(fig)
         plt.show()
         return fig, ax
 
@@ -4436,8 +4446,11 @@ class AutoclaveExperiment:
                 ))
 
         full_range = [float(self.t_h[0]), float(self.t_h[-1])]
+        version = dict(text=MODEL_LABEL, xref='paper', yref='paper', x=1, y=1,
+                       xanchor='right', yanchor='bottom', yshift=34, showarrow=False,
+                       font=dict(size=13, color='#526673'))
         buttons = [dict(label='Full run', method='relayout',
-                        args=[{'xaxis.range': full_range, 'annotations': []}])]
+                        args=[{'xaxis.range': full_range, 'annotations': [version]}])]
         step_reactions = []
         for step, ((start, end), (phase_name, _), extents) in enumerate(
                 zip(self.phase_bounds, self.phases, self._phase_extents_mmol()), start=1):
@@ -4478,12 +4491,13 @@ class AutoclaveExperiment:
                               yanchor='top', align='center', text=text, showarrow=False, font=dict(size=12))
             buttons.append(dict(label=f'Step {step}', method='relayout',
                                 args=[{'xaxis.range': [float(start), float(end)],
-                                       'annotations': [annotation]}]))
+                                       'annotations': [version, annotation]}]))
             step_reactions.append(dict(step=step, phase=phase_name, start=float(start), end=float(end),
                                        reaction=pathway, direction=direction))
             figure.add_vline(x=start, line_width=0.6, line_dash='dot', line_color='#bdc4c9')
         figure.update_layout(
             title=dict(text='Component concentrations', x=0.02, y=0.99, font=dict(size=18)),
+            annotations=[version],
             height=int(height), autosize=True, template='plotly_white',
             font=dict(family='Aptos, Calibri, sans-serif', size=12, color='#26323a'),
             margin=dict(l=65, r=40, t=95, b=225), hovermode='closest',

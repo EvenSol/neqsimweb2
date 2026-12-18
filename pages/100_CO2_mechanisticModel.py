@@ -9,6 +9,7 @@ import re
 import sys
 from pathlib import Path
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -34,6 +35,8 @@ apply_theme()
 
 FEED_SPECIES = ('H2O', 'H2S', 'SO2', 'NO2', 'O2', 'NO')
 MATERIALS = ('carbon_steel', 'magnetite', 'stainless_steel', 'inert')
+DEFAULT_FINAL_PHASE_HOURS = 100.0
+MODEL_UPDATED = '18 December 2026'
 
 
 def _numeric_column_config(df: pd.DataFrame, fmt: str = "%.4g") -> dict:
@@ -45,6 +48,7 @@ def _numeric_column_config(df: pd.DataFrame, fmt: str = "%.4g") -> dict:
     }
 
 st.title("🧪 CO₂ Autoclave Exposure Simulator (AES)")
+st.markdown(f"**{_co2_kinetics.MODEL_LABEL}** · Last updated: **{MODEL_UPDATED}**")
 st.markdown("""
 Mechanistic CSTR simulator for trace-impurity reaction chemistry and wall corrosion
 in CO2 streams, built on NeqSim thermodynamics (SRK EoS). Define the reactor/coupon
@@ -64,6 +68,18 @@ coefficients and residence time.
 
 The carbon-steel profile includes fitted surface and film kinetics. These
 predictions are for **screening purposes only**, not qualified design data.
+Each chart shows the model version in the upper-right corner.
+""")
+
+with st.expander("Version History"):
+    st.markdown(f"""
+| Date | Version | Modelling changes |
+| --- | --- | --- |
+| {MODEL_UPDATED} | {_co2_kinetics.MODEL_VERSION} | Changed the default final phase duration to {DEFAULT_FINAL_PHASE_HOURS:g} hours. The duration remains editable. |
+| 17 December 2026 | 2.0.0 | Updated carbon-steel oxygen uptake, nitrogen and sulfur reactions, and water retention in surface films. Added optional analyser response and rinse-ion recovery estimates. |
+| 16 October 2026 | 1.2.0 | Set the reactive coupon area to zero for inert and stainless-steel selections. |
+| 15 September 2026 | 1.1.0 | Integrated the reaction model with phase-by-phase mass balances, corrosion rates and wash-water chemistry. |
+| 4 September 2026 | 1.0.0 | Introduced the stirred-tank simulator with configurable reactor geometry and time-dependent impurity feeds. |
 """)
 
 st.divider()
@@ -100,8 +116,8 @@ if 'co2mm_feed_df' not in st.session_state:
     st.session_state.co2mm_feed_df = pd.DataFrame([DEFAULT_FEED])
 
 final_duration = st.number_input(
-    "Final phase duration [h]", min_value=0.01, value=140.0, step=1.0,
-    help="Added to the last start time. Set to 50 h to reproduce the previous end-time rule.",
+    "Final phase duration [h]", min_value=0.01, value=DEFAULT_FINAL_PHASE_HOURS, step=1.0,
+    help="Added to the last phase start time to determine when the simulation ends.",
 )
 
 with st.expander("📋 Paste from Excel (replaces the whole table)"):
@@ -281,7 +297,18 @@ else:
                        "Cold conditions slow water exchange. Circuit moisture is not reactor feed. "
                        "H₂S exposure increases contact and storage capacity. "
                        "The reactant plot below always shows the unfiltered reactor outlet.")
-            st.line_chart(values_df, x='time_hours', y=['H2O', 'H2O_analyser'])
+            water_chart = (
+                alt.Chart(values_df[['time_hours', 'H2O', 'H2O_analyser']])
+                .transform_fold(['H2O', 'H2O_analyser'], as_=['Signal', 'Water'])
+                .mark_line()
+                .encode(x=alt.X('time_hours:Q', title='Time (h)'),
+                        y=alt.Y('Water:Q', title='Water (ppm-mol)'), color='Signal:N',
+                        tooltip=['Signal:N', 'time_hours:Q', 'Water:Q'])
+                .properties(title=alt.TitleParams(text=_co2_kinetics.MODEL_LABEL, anchor='end',
+                                                  fontSize=13, fontWeight='normal'))
+                .interactive()
+            )
+            st.altair_chart(water_chart)
         st.caption(f"{len(values_df)} time points x {values_df.shape[1] - 1} species")
         fig, _ = autoclave.build_plot('reactant species')
         st.pyplot(fig)
