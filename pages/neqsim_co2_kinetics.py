@@ -27,7 +27,7 @@ else:
     SCIPY_IMPORT_ERROR = None
 
 
-MODEL_VERSION = '2.0.0'
+MODEL_VERSION = '2.0.1'
 MODEL_LABEL = f'Model v{MODEL_VERSION}'
 
 

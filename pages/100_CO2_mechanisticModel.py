@@ -77,9 +77,9 @@ with st.expander("Version History"):
 | --- | --- | --- |
 | {MODEL_UPDATED} | {_co2_kinetics.MODEL_VERSION} | Fixed the final phase at {FINAL_PHASE_HOURS:g} hours. Earlier phases still end at the next scheduled start time. |
 | 17 December 2026 | 2.0.0 | Updated carbon-steel oxygen uptake, nitrogen and sulfur reactions, and water retention in surface films. Added optional analyser response and rinse-ion recovery estimates. |
-| 16 October 2026 | Unversioned | Set the reactive coupon area to zero for inert and stainless-steel selections. |
-| 15 September 2026 | Unversioned | Integrated the reaction model with phase-by-phase mass balances, corrosion rates and wash-water chemistry. |
-| 4 September 2026 | Unversioned | Introduced the stirred-tank simulator with configurable reactor geometry and time-dependent impurity feeds. |
+| 16 October 2026 | 1.2.0 | Set the reactive coupon area to zero for inert and stainless-steel selections. |
+| 15 September 2026 | 1.1.0 | Integrated the reaction model with phase-by-phase mass balances, corrosion rates and wash-water chemistry. |
+| 4 September 2026 | 1.0.0 | Introduced the stirred-tank simulator with configurable reactor geometry and time-dependent impurity feeds. |
 """)
 
 st.divider()

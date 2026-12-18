@@ -14,9 +14,15 @@ class AutoclavePageTests(unittest.TestCase):
         kinetics = sys.modules['neqsim_co2_kinetics']
         header = next(block.value for block in app.main.markdown if kinetics.MODEL_LABEL in block.value)
         history = next(panel for panel in app.expander if panel.label == 'Version History')
-        latest = history.markdown[0].value.splitlines()[2].split('|')
-        self.assertIn(f"Last updated: **{latest[1].strip()}**", header)
-        self.assertEqual(latest[2].strip(), kinetics.MODEL_VERSION)
+        rows = [line.split('|') for line in history.markdown[0].value.splitlines()[2:]]
+        self.assertIn(f"Last updated: **{rows[0][1].strip()}**", header)
+        self.assertEqual(rows[0][2].strip(), kinetics.MODEL_VERSION)
+        versions = []
+        for row in rows:
+            version = row[2].strip()
+            self.assertRegex(version, r'^\d+\.\d+\.\d+$')
+            versions.append(tuple(map(int, version.split('.'))))
+        self.assertEqual(versions, sorted(set(versions), reverse=True))
         self.assertNotIn('Final phase duration [h]', [w.label for w in app.number_input])
         app.button(key='co2mm_add_row').click().run()
         model = kinetics.CO2ImpurityKineticsModel
