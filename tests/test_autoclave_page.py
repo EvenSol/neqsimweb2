@@ -12,7 +12,11 @@ class AutoclavePageTests(unittest.TestCase):
         page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"
         app = AppTest.from_file(str(page), default_timeout=60).run()
         kinetics = sys.modules['neqsim_co2_kinetics']
-        self.assertTrue(any(kinetics.MODEL_LABEL in block.value for block in app.main.markdown))
+        header = next(block.value for block in app.main.markdown if kinetics.MODEL_LABEL in block.value)
+        history = next(panel for panel in app.expander if panel.label == 'Version History')
+        latest = history.markdown[0].value.splitlines()[2].split('|')
+        self.assertIn(f"Last updated: **{latest[1].strip()}**", header)
+        self.assertEqual(latest[2].strip(), kinetics.MODEL_VERSION)
         self.assertNotIn('Final phase duration [h]', [w.label for w in app.number_input])
         app.button(key='co2mm_add_row').click().run()
         model = kinetics.CO2ImpurityKineticsModel

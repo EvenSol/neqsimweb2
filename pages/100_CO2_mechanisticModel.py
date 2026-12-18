@@ -36,6 +36,7 @@ apply_theme()
 FEED_SPECIES = ('H2O', 'H2S', 'SO2', 'NO2', 'O2', 'NO')
 MATERIALS = ('carbon_steel', 'magnetite', 'stainless_steel', 'inert')
 FINAL_PHASE_HOURS = 100.0
+MODEL_UPDATED = '18 December 2026'
 
 
 def _numeric_column_config(df: pd.DataFrame, fmt: str = "%.4g") -> dict:
@@ -47,9 +48,9 @@ def _numeric_column_config(df: pd.DataFrame, fmt: str = "%.4g") -> dict:
     }
 
 st.title("🧪 CO₂ Autoclave Exposure Simulator (AES)")
-st.markdown(f"""
-**{_co2_kinetics.MODEL_LABEL}** — Mechanistic CSTR simulator for trace-impurity
-reaction chemistry and wall corrosion
+st.markdown(f"**{_co2_kinetics.MODEL_LABEL}** · Last updated: **{MODEL_UPDATED}**")
+st.markdown("""
+Mechanistic CSTR simulator for trace-impurity reaction chemistry and wall corrosion
 in CO2 streams, built on NeqSim thermodynamics (SRK EoS). Define the reactor/coupon
 geometry, build a feed schedule (pressure, temperature, mass flow and impurity
 concentrations vs. time), then run the simulation to view species trajectories,
@@ -68,6 +69,17 @@ coefficients and residence time.
 The carbon-steel profile includes fitted surface and film kinetics. These
 predictions are for **screening purposes only**, not qualified design data.
 Each chart shows the model version in the upper-right corner.
+""")
+
+with st.expander("Version History"):
+    st.markdown(f"""
+| Date | Version | Modelling changes |
+| --- | --- | --- |
+| {MODEL_UPDATED} | {_co2_kinetics.MODEL_VERSION} | Fixed the final phase at {FINAL_PHASE_HOURS:g} hours. Earlier phases still end at the next scheduled start time. |
+| 17 December 2026 | 2.0.0 | Updated carbon-steel oxygen uptake, nitrogen and sulfur reactions, and water retention in surface films. Added optional analyser response and rinse-ion recovery estimates. |
+| 16 October 2026 | Unversioned | Set the reactive coupon area to zero for inert and stainless-steel selections. |
+| 15 September 2026 | Unversioned | Integrated the reaction model with phase-by-phase mass balances, corrosion rates and wash-water chemistry. |
+| 4 September 2026 | Unversioned | Introduced the stirred-tank simulator with configurable reactor geometry and time-dependent impurity feeds. |
 """)
 
 st.divider()
