@@ -35,7 +35,7 @@ apply_theme()
 
 FEED_SPECIES = ('H2O', 'H2S', 'SO2', 'NO2', 'O2', 'NO')
 MATERIALS = ('carbon_steel', 'magnetite', 'stainless_steel', 'inert')
-FINAL_PHASE_HOURS = 100.0
+DEFAULT_FINAL_PHASE_HOURS = 100.0
 MODEL_UPDATED = '18 December 2026'
 
 
@@ -58,11 +58,11 @@ reaction-rate rankings, corrosion rates and wash-water chemistry.
 """)
 
 with st.expander("ℹ️ About this model"):
-    st.markdown(f"""
+    st.markdown("""
 The reactor is modeled as a CSTR fed with CO2 plus trace impurities
 (H2S, SO2, NO2, NO, O2, H2O). Each row of the **feed schedule** below defines a new
 phase that starts at the given time and runs until the next row's start time (the
-last phase runs for {FINAL_PHASE_HOURS:g} hours). Whenever pressure/temperature change
+last phase runs for **Final phase duration**). Whenever pressure/temperature change
 between phases, the SRK flash is re-evaluated, updating molar density, fugacity
 coefficients and residence time.
 
@@ -75,7 +75,7 @@ with st.expander("Version History"):
     st.markdown(f"""
 | Date | Version | Modelling changes |
 | --- | --- | --- |
-| {MODEL_UPDATED} | {_co2_kinetics.MODEL_VERSION} | Fixed the final phase at {FINAL_PHASE_HOURS:g} hours. Earlier phases still end at the next scheduled start time. |
+| {MODEL_UPDATED} | {_co2_kinetics.MODEL_VERSION} | Changed the default final phase duration to {DEFAULT_FINAL_PHASE_HOURS:g} hours. The duration remains editable. |
 | 17 December 2026 | 2.0.0 | Updated carbon-steel oxygen uptake, nitrogen and sulfur reactions, and water retention in surface films. Added optional analyser response and rinse-ion recovery estimates. |
 | 16 October 2026 | 1.2.0 | Set the reactive coupon area to zero for inert and stainless-steel selections. |
 | 15 September 2026 | 1.1.0 | Integrated the reaction model with phase-by-phase mass balances, corrosion rates and wash-water chemistry. |
@@ -114,6 +114,11 @@ DEFAULT_FEED = {
 
 if 'co2mm_feed_df' not in st.session_state:
     st.session_state.co2mm_feed_df = pd.DataFrame([DEFAULT_FEED])
+
+final_duration = st.number_input(
+    "Final phase duration [h]", min_value=0.01, value=DEFAULT_FINAL_PHASE_HOURS, step=1.0,
+    help="Added to the last phase start time to determine when the simulation ends.",
+)
 
 with st.expander("📋 Paste from Excel (replaces the whole table)"):
     st.caption("Copy a cell range from Excel with columns in this exact order: "
@@ -197,7 +202,7 @@ if st.button("➕ Add row", key='co2mm_add_row'):
     new_row = DEFAULT_FEED.copy()
     if not feed_df.empty:
         last = feed_df.loc[feed_df['Start (h)'].idxmax()]
-        new_row['Start (h)'] = last['Start (h)'] + FINAL_PHASE_HOURS
+        new_row['Start (h)'] = last['Start (h)'] + final_duration
         for col in FEED_COLUMNS[1:4]:
             new_row[col] = last[col]
     st.session_state.co2mm_feed_df = pd.concat(
@@ -229,7 +234,7 @@ if run_clicked:
         st.warning("Add at least one feed-schedule row before running.")
     else:
         first = phases_feed[0][1]
-        termination_hour = phases_feed[-1][0] + FINAL_PHASE_HOURS
+        termination_hour = phases_feed[-1][0] + final_duration
         try:
             with st.spinner("Running mechanistic simulation..."):
                 autoclave = AutoclaveExperiment(
