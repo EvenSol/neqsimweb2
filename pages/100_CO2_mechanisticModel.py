@@ -35,6 +35,7 @@ apply_theme()
 
 FEED_SPECIES = ('H2O', 'H2S', 'SO2', 'NO2', 'O2', 'NO')
 MATERIALS = ('carbon_steel', 'magnetite', 'stainless_steel', 'inert')
+FINAL_PHASE_HOURS = 100.0
 
 
 def _numeric_column_config(df: pd.DataFrame, fmt: str = "%.4g") -> dict:
@@ -46,8 +47,9 @@ def _numeric_column_config(df: pd.DataFrame, fmt: str = "%.4g") -> dict:
     }
 
 st.title("🧪 CO₂ Autoclave Exposure Simulator (AES)")
-st.markdown("""
-Mechanistic CSTR simulator for trace-impurity reaction chemistry and wall corrosion
+st.markdown(f"""
+**{_co2_kinetics.MODEL_LABEL}** — Mechanistic CSTR simulator for trace-impurity
+reaction chemistry and wall corrosion
 in CO2 streams, built on NeqSim thermodynamics (SRK EoS). Define the reactor/coupon
 geometry, build a feed schedule (pressure, temperature, mass flow and impurity
 concentrations vs. time), then run the simulation to view species trajectories,
@@ -55,11 +57,11 @@ reaction-rate rankings, corrosion rates and wash-water chemistry.
 """)
 
 with st.expander("ℹ️ About this model"):
-    st.markdown("""
+    st.markdown(f"""
 The reactor is modeled as a CSTR fed with CO2 plus trace impurities
 (H2S, SO2, NO2, NO, O2, H2O). Each row of the **feed schedule** below defines a new
 phase that starts at the given time and runs until the next row's start time (the
-last phase runs for **Final phase duration**). Whenever pressure/temperature change
+last phase runs for {FINAL_PHASE_HOURS:g} hours). Whenever pressure/temperature change
 between phases, the SRK flash is re-evaluated, updating molar density, fugacity
 coefficients and residence time.
 
@@ -100,11 +102,6 @@ DEFAULT_FEED = {
 
 if 'co2mm_feed_df' not in st.session_state:
     st.session_state.co2mm_feed_df = pd.DataFrame([DEFAULT_FEED])
-
-final_duration = st.number_input(
-    "Final phase duration [h]", min_value=0.01, value=140.0, step=1.0,
-    help="Added to the last start time. Set to 50 h to reproduce the previous end-time rule.",
-)
 
 with st.expander("📋 Paste from Excel (replaces the whole table)"):
     st.caption("Copy a cell range from Excel with columns in this exact order: "
@@ -188,7 +185,7 @@ if st.button("➕ Add row", key='co2mm_add_row'):
     new_row = DEFAULT_FEED.copy()
     if not feed_df.empty:
         last = feed_df.loc[feed_df['Start (h)'].idxmax()]
-        new_row['Start (h)'] = last['Start (h)'] + final_duration
+        new_row['Start (h)'] = last['Start (h)'] + FINAL_PHASE_HOURS
         for col in FEED_COLUMNS[1:4]:
             new_row[col] = last[col]
     st.session_state.co2mm_feed_df = pd.concat(
@@ -220,7 +217,7 @@ if run_clicked:
         st.warning("Add at least one feed-schedule row before running.")
     else:
         first = phases_feed[0][1]
-        termination_hour = phases_feed[-1][0] + final_duration
+        termination_hour = phases_feed[-1][0] + FINAL_PHASE_HOURS
         try:
             with st.spinner("Running mechanistic simulation..."):
                 autoclave = AutoclaveExperiment(

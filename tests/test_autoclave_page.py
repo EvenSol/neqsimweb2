@@ -8,13 +8,14 @@ from streamlit.testing.v1 import AppTest
 
 
 class AutoclavePageTests(unittest.TestCase):
-    def test_default_coupon_and_final_duration_reach_the_reactor(self):
+    def test_default_coupon_and_fixed_final_duration_reach_the_reactor(self):
         page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"
         app = AppTest.from_file(str(page), default_timeout=60).run()
+        kinetics = sys.modules['neqsim_co2_kinetics']
+        self.assertTrue(any(kinetics.MODEL_LABEL in block.value for block in app.main.markdown))
+        self.assertNotIn('Final phase duration [h]', [w.label for w in app.number_input])
         app.button(key='co2mm_add_row').click().run()
-        duration = next(w for w in app.number_input if w.label == 'Final phase duration [h]')
-        duration.set_value(50.).run()
-        model = sys.modules['neqsim_co2_kinetics'].CO2ImpurityKineticsModel
+        model = kinetics.CO2ImpurityKineticsModel
 
         def flash(reactor, temperature, pressure):
             reactor.thermodynamic_backend = 'test flash'
@@ -28,6 +29,6 @@ class AutoclavePageTests(unittest.TestCase):
         reactor = app.session_state['co2mm_autoclave']
         self.assertEqual(reactor.material, 'carbon_steel')
         self.assertAlmostEqual(reactor.exp.model.wall_area_m2, 2 * np.pi * 0.0125 * (0.0125 + 0.003))
-        self.assertEqual(reactor.phase_bounds, [(0., 140.), (140., 190.)])
+        self.assertEqual(reactor.phase_bounds, [(0., 100.), (100., 200.)])
         self.assertEqual((reactor.pressure_bar, reactor.temp_C, reactor.mass_flow_g_h), (15., -29., 50.))
         self.assertFalse(np.any(reactor.ppm['H2SO4']))
