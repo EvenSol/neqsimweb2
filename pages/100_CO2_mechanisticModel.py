@@ -5,6 +5,7 @@ CO₂ Autoclave Exposure Simulator (AES) — Streamlit Page
 """
 
 import importlib.util
+import math
 import re
 import sys
 from pathlib import Path
@@ -34,9 +35,10 @@ st.set_page_config(
 apply_theme()
 
 FEED_SPECIES = ('H2O', 'H2S', 'SO2', 'NO2', 'O2', 'NO')
+ORGANIC_FEEDS = _co2_kinetics.ORGANIC_FEEDS
 MATERIALS = ('carbon_steel', 'magnetite', 'stainless_steel', 'inert')
 DEFAULT_FINAL_PHASE_HOURS = 100.0
-MODEL_UPDATED = '18 December 2026'
+MODEL_UPDATED = '19 December 2026'
 
 
 def _numeric_column_config(df: pd.DataFrame, fmt: str = "%.4g") -> dict:
@@ -60,7 +62,7 @@ reaction-rate rankings, corrosion rates and wash-water chemistry.
 with st.expander("ℹ️ About this model"):
     st.markdown("""
 The reactor is modeled as a CSTR fed with CO2 plus trace impurities
-(H2S, SO2, NO2, NO, O2, H2O). Each row of the **feed schedule** below defines a new
+(H2S, SO2, NO2, NO, O2, H2O) and optional trace organics. Each row of the **feed schedule** below defines a new
 phase that starts at the given time and runs until the next row's start time (the
 last phase runs for **Final phase duration**). Whenever pressure/temperature change
 between phases, the SRK flash is re-evaluated, updating molar density, fugacity
@@ -75,7 +77,18 @@ with st.expander("Version History"):
     st.markdown(f"""
 | Date | Version | Modelling changes |
 | --- | --- | --- |
-| {MODEL_UPDATED} | {_co2_kinetics.MODEL_VERSION} | Changed the default final phase duration to {DEFAULT_FINAL_PHASE_HOURS:g} hours. The duration remains editable. |
+| {MODEL_UPDATED} | {_co2_kinetics.MODEL_VERSION} | Updated experimental passivating steel: oxide limits direct NO₂ attack in dilute CO₂. Density, sulfide loading and hydration change NO recycling and the split between SO₂ and sulfate. Warm dense CO₂ promotes NO₂ reduction on lightly hydrated steel. |
+| 19 December 2026 | 2.8.0 | Updated experimental passivating steel: NO competes for cold, hydrated sites, limiting ammonia formation and direct NO₂ reduction on iron. Slow film exchange favours sulfide oxidation to SO₂ and NO. |
+| 19 December 2026 | 2.7.0 | Updated experimental O₂ response: limit NO reduction on cold steel, favour partial sulfide oxidation in oxygen-poor films, and revise competition by sulfide and glycol. Reference kinetics remain the default. |
+| 19 December 2026 | 2.6.0 | Added an experimental O₂ response for carbon steel: mixed sulfide and NO₂ activation in dilute CO₂ and slower redox chemistry on cold, unconditioned films. Reference kinetics remain the default. |
+| 19 December 2026 | 2.5.0 | Added optional passivating steel: accumulated oxide limits O₂ uptake, with saturating NO₂ promotion and separate strong-acid activation. Reference kinetics remain the default. |
+| 18 December 2026 | 2.4.0 | Added an apparent wet-steel route from H₂S, NO₂ and O₂ to SO₂, NO and water, with SO₂ competition for NO oxidation. |
+| 18 December 2026 | 2.3.0 | Added a retained ammonium bisulfate equivalent on carbon steel, competing for mobile and bound NO₂. Updated wet-film NO oxidation and recovery of unbound sulfate. |
+| 18 December 2026 | 2.2.1 | Replaced the dense-phase water threshold for NO recycling with gradual wet-film competition between H₂S conversion and oxidative NO₂ uptake on carbon steel. |
+| 18 December 2026 | 2.2.0 | Added finite NO₂ storage, sulfide reduction of bound NO₂ and competition for NO oxidation sites. Included optional H₂S analyser delay and disconnected feed setpoints during closed holds. |
+| 18 December 2026 | 2.1.1 | Added competing NO-forming oxidation of methanol and glycol. Updated carbon-steel rinse recovery for oxidant exposure, cold films and salt retention. |
+| 18 December 2026 | 2.1.0 | Added optional organic feeds, apparent NO₂ reactions and an impurity carbon balance for autoclave runs. |
+| 18 December 2026 | 2.0.1 | Changed the default final phase duration to {DEFAULT_FINAL_PHASE_HOURS:g} hours. The duration remains editable. |
 | 17 December 2026 | 2.0.0 | Updated carbon-steel oxygen uptake, nitrogen and sulfur reactions, and water retention in surface films. Added optional analyser response and rinse-ion recovery estimates. |
 | 16 October 2026 | 1.2.0 | Set the reactive coupon area to zero for inert and stainless-steel selections. |
 | 15 September 2026 | 1.1.0 | Integrated the reaction model with phase-by-phase mass balances, corrosion rates and wash-water chemistry. |
@@ -98,22 +111,43 @@ with geom_col3:
     coupon_diameter_cm = st.number_input("Coupon diameter [cm]", min_value=0.0, value=2.5, step=0.5)
     coupon_thickness_mm = st.number_input("Coupon thickness [mm]", min_value=0.0, value=3.0, step=0.5)
 
+passivating = material == 'carbon_steel' and st.checkbox(
+    "Passivating steel (experimental)", key='co2mm_passivating',
+    help="Retained oxide limits O₂ attack and screens NO₂ reduction in dilute CO₂. "
+         "Empirical density and film effects change NO, H₂S and SO₂ conversion. This option can underpredict O₂ consumption.")
+profile = 'carbon_steel_wet_co2'
+if passivating:
+    profile = _co2_kinetics.PASSIVATING_PROFILE
+elif material == 'carbon_steel' and st.checkbox(
+        "O₂ response (experimental)", key='co2mm_oxygen_response',
+        help="Tests dilute CO₂ activation, cold-film sulfur and nitrogen reactions, and stronger glycol competition. "
+             "Compare with the default using the same schedule. Not combined with passivating steel."):
+    profile = _co2_kinetics.OXYGEN_PROFILE
+
 st.subheader("2️⃣ Feed schedule")
 st.caption("The vessel starts with pure CO₂ at the first row's pressure and temperature. "
            "Enter feed concentrations in ppm-mol; zero means no dosing.")
+st.caption("Optional columns after Label: methanol (MeOH), triethylene glycol (TEG), acetaldehyde "
+           "(CH3CHO), crotonaldehyde (C4H6O), formic acid (HCOOH), formaldehyde (HCHO) and "
+           "acetic acid (CH3COOH). Leave blank or zero for the original six-feed model.")
 
 FEED_COLUMNS = (
     ['Start (h)', 'Pressure (bar)', 'Temperature (C)', 'Mass flow (g/h)']
     + [f'{sp} (ppm)' for sp in FEED_SPECIES] + ['Label']
+    + [f'{sp} (ppm)' for sp in ORGANIC_FEEDS]
 )
 
 DEFAULT_FEED = {
     'Start (h)': 0.0, 'Pressure (bar)': 15.0, 'Temperature (C)': -29.0, 'Mass flow (g/h)': 50.0,
     **{f'{sp} (ppm)': 0.0 for sp in FEED_SPECIES}, 'Label': '',
+    **{f'{sp} (ppm)': 0.0 for sp in ORGANIC_FEEDS},
 }
 
 if 'co2mm_feed_df' not in st.session_state:
     st.session_state.co2mm_feed_df = pd.DataFrame([DEFAULT_FEED])
+else:
+    st.session_state.co2mm_feed_df = st.session_state.co2mm_feed_df.reindex(
+        columns=FEED_COLUMNS, fill_value=0.0)
 
 final_duration = st.number_input(
     "Final phase duration [h]", min_value=0.01, value=DEFAULT_FINAL_PHASE_HOURS, step=1.0,
@@ -126,11 +160,11 @@ with st.expander("📋 Paste from Excel (replaces the whole table)"):
                "whatever is currently in the table. Header rows are detected and skipped "
                "automatically, so you can copy your Excel headers along with the data.")
     pasted_text = st.text_area("Pasted range", key='co2mm_paste_area', height=120,
-                                placeholder="0\t15\t-29\t50\t0\t0\t0\t0\t0\t0\tInitial CO2")
+                                placeholder="0\t15\t-29\t50\t25\t0.5\t2\t1\t8\t0\tExample")
     if st.button("Load pasted data", key='co2mm_load_paste'):
         parsed_rows = []
         skipped_header_lines = 0
-        for line in pasted_text.strip('\n').splitlines():
+        for line_number, line in enumerate(pasted_text.strip('\n').splitlines(), 1):
             line = line.strip()
             if not line:
                 continue
@@ -161,7 +195,11 @@ with st.expander("📋 Paste from Excel (replaces the whole table)"):
                     try:
                         row[col] = float(raw.replace(',', '.')) if raw else 0.0
                     except ValueError:
-                        row[col] = 0.0
+                        st.error(f"Line {line_number}: invalid concentration in {col}: {raw!r}.")
+                        st.stop()
+                    if not math.isfinite(row[col]) or row[col] < 0:
+                        st.error(f"Line {line_number}: {col} must be finite and non-negative.")
+                        st.stop()
             parsed_rows.append(row)
         if parsed_rows:
             st.session_state.co2mm_feed_df = pd.DataFrame(parsed_rows)
@@ -183,7 +221,7 @@ column_config = {
                                                       default=DEFAULT_FEED['Mass flow (g/h)']),
     'Label': st.column_config.TextColumn('Label', default=''),
 }
-for sp in FEED_SPECIES:
+for sp in FEED_SPECIES + ORGANIC_FEEDS:
     column_config[f'{sp} (ppm)'] = st.column_config.NumberColumn(f'{sp} (ppm)', min_value=0.0,
                                                                   format="%.3f", default=0.0)
 
@@ -217,7 +255,7 @@ def _build_phases(df: pd.DataFrame):
     rows = rows[rows['Pressure (bar)'] > 0].sort_values('Start (h)')
     phases = []
     for _, row in rows.iterrows():
-        feed = {sp: float(row.get(f'{sp} (ppm)', 0.0) or 0.0) for sp in FEED_SPECIES}
+        feed = {sp: float(row.get(f'{sp} (ppm)', 0.0) or 0.0) for sp in FEED_SPECIES + ORGANIC_FEEDS}
         phases.append((float(row['Start (h)']), {
             'pressure_bar': float(row['Pressure (bar)']),
             'temp_C': float(row['Temperature (C)']),
@@ -244,6 +282,7 @@ if run_clicked:
                     temp_C=first['temp_C'],
                     pressure_bar=first['pressure_bar'],
                     material=material,
+                    calibrated_profile=profile,
                     coupon_diameter_cm=coupon_diameter_cm,
                     coupon_thickness_mm=coupon_thickness_mm,
                 )
@@ -260,6 +299,20 @@ if autoclave is None:
 else:
     st.divider()
     st.subheader("3️⃣ Results")
+    result_model = autoclave.exp.model
+    st.caption(f"Last simulation: {result_model.model_label} · {autoclave.material}")
+    if result_model.passivating:
+        st.warning("Experimental wall model: the oxide inventory is a screening hypothesis, not a "
+                   "measured film. Do not use these predictions alone to set impurity limits.")
+    if result_model.oxygen_response:
+        st.warning("Experimental O₂ response: additional gas-phase oxygen uptake can imply substantial "
+                   "iron oxidation. Neither metal loss nor impurity limits are validated by this fit.")
+    if autoclave.exp.model.organic_stoich is not None:
+        st.info("Experimental organic screening: apparent rates use bulk ppm, not organic fugacities. "
+                "Alcohol oxidation to NO and the organic products are hypotheses, not confirmed pathways. "
+                "Formic and acetic acids are transported without further reaction. Organic acid "
+                "dissociation, separate solvent phases and organic contributions to wash pH, "
+                "ion recovery and corrosion are not modelled directly.")
 
     tab_summary, tab_species, tab_reactions, tab_surface, tab_wash_water, tab_wash_ic = st.tabs([
         "Autoclave summary", "Species vs time", "Reaction rates", "Surface & corrosion",
@@ -285,17 +338,20 @@ else:
 
     with tab_species:
         values_df = autoclave.get_values()
-        area = st.number_input("Effective water-contact area [cm²]", min_value=0.0, value=0.0,
-                               help="Optional analyser response. Use 0 when circuit area is unknown. "
+        area = st.number_input("Effective analyser contact area [cm²]", min_value=0.0, value=0.0,
+                               help="Optional H₂O and H₂S analyser response. Use 0 when circuit area is unknown. "
                                     "This is not the coupon area.")
         if area:
             dry = st.checkbox("Initially dry analyser circuit", value=False,
                               help="Select for a pre-dried circuit. Otherwise a subzero start assumes "
                                    "finite residual moisture on slow-exchanging sites.")
-            values_df['H2O_analyser'] = autoclave.get_outlet_ppm(area, dry_circuit=dry)['H2O']
+            analyser = autoclave.get_outlet_ppm(area, dry_circuit=dry)
+            values_df['H2O_analyser'] = analyser['H2O']
+            values_df['H2S_analyser'] = analyser['H2S']
             st.caption("Water [ppm-mol] vs hours: reactor and estimated analyser signal. "
                        "Cold conditions slow water exchange. Circuit moisture is not reactor feed. "
-                       "H₂S exposure increases contact and storage capacity. "
+                       "H₂S exposure increases water storage. The table also estimates H₂S delay "
+                       "using the same circuit area; both signals are empirical. "
                        "The reactant plot below always shows the unfiltered reactor outlet.")
             water_chart = (
                 alt.Chart(values_df[['time_hours', 'H2O', 'H2O_analyser']])
@@ -304,7 +360,7 @@ else:
                 .encode(x=alt.X('time_hours:Q', title='Time (h)'),
                         y=alt.Y('Water:Q', title='Water (ppm-mol)'), color='Signal:N',
                         tooltip=['Signal:N', 'time_hours:Q', 'Water:Q'])
-                .properties(title=alt.TitleParams(text=_co2_kinetics.MODEL_LABEL, anchor='end',
+                .properties(title=alt.TitleParams(text=result_model.model_label, anchor='end',
                                                   fontSize=13, fontWeight='normal'))
                 .interactive()
             )
@@ -314,6 +370,20 @@ else:
         st.pyplot(fig)
         fig, _ = autoclave.build_plot('reaction products')
         st.pyplot(fig)
+        organic = [s for s in _co2_kinetics.ORGANIC_SPECIES if s in values_df and values_df[s].max() > 0]
+        if organic:
+            st.markdown("**Organic feeds and products in the outlet**")
+            st.altair_chart(
+                alt.Chart(values_df[['time_hours', *organic]])
+                .transform_fold(organic, as_=['Species', 'ppm'])
+                .mark_line()
+                .encode(x=alt.X('time_hours:Q', title='Time (h)'),
+                        y=alt.Y('ppm:Q', title='Outlet (ppm-mol)'), color='Species:N',
+                        tooltip=['Species:N', 'time_hours:Q', 'ppm:Q'])
+                .properties(title=alt.TitleParams(text=result_model.model_label, anchor='end',
+                                                fontSize=13, fontWeight='normal'))
+                .interactive()
+            )
         st.dataframe(values_df.iloc[::max(len(values_df) // 200, 1)], hide_index=True,
                       column_config=_numeric_column_config(values_df))
 
@@ -332,6 +402,16 @@ else:
 
     with tab_surface:
         surface_df = autoclave.get_surface_data()
+        if autoclave.material == 'carbon_steel':
+            st.metric("Total iron reacted [mg]", f"{surface_df['Fe_lost_mg'].iloc[-1]:.3f}")
+            st.caption("Iron reacted is not the net coupon mass change. Retained products can add mass. "
+                       "The O₂ and NO₂ pathways can overestimate iron loss even when the outlet matches.")
+        if surface_df['NH4HSO4_umol'].max() > 0:
+            st.caption("NH4HSO4_umol tracks retained salt equivalents. The assumed 1:1 ammonium-to-sulfate "
+                       "ratio does not identify a solid phase or establish a precipitation threshold.")
+        if surface_df['BoundNO2_umol'].max() > 0:
+            st.caption("BoundNO2_umol is a fitted inventory of retained NO₂ equivalents, not an "
+                       "identified compound. Predictions during isolation and reopening are uncertain.")
         if surface_df['FilmWater_umol'].max() > 0:
             st.caption("FilmWater_umol estimates water retained in the reactor, not the total liquid volume "
                        "or water held in the analyser circuit. The model assumes fresh acid films promote "
@@ -358,8 +438,8 @@ else:
                                        key='co2mm_wash_mass')
         steel = autoclave.material == 'carbon_steel' and autoclave.exp.model.wall_area_m2 > 0
         recovery = steel and st.checkbox("Estimate recovered rinse ions", value=True)
-        st.caption("Empirical carbon-steel recovery, not a liquid inventory. Ammonia formation and "
-                   "paired sulfate/ammonium recovery in water-lean films are fitted hypotheses."
+        st.caption("Empirical carbon-steel recovery, not a liquid inventory. Retained bisulfate is assumed "
+                   "to dissolve completely. Salt coverage reduces recovery of weakly held sulfate."
                    if recovery else "Cumulative formation equivalents, not measured rinse recovery.")
         wash_ic_df = autoclave.get_autoclave_wash_table(wash_mass_g=wash_mass_g, recovery=recovery)
         st.dataframe(wash_ic_df.iloc[::max(len(wash_ic_df) // 200, 1)], hide_index=True,

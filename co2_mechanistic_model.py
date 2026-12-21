@@ -86,8 +86,7 @@ DEFAULT_KINETIC_PARAMS = {
 # are configured separately. Apply this set
 # with CO2ImpurityKineticsModel.apply_calibrated_profile() / CO2ImpurityReactorExperiment(...,
 # calibrated_profile='carbon_steel_wet_co2') / AutoclaveExperiment(...).
-# The values are illustrative reference inputs, not published experimental results. Validate them
-# for the intended operating envelope before using the model for engineering decisions.
+# Validate the reference parameters for the intended operating envelope before engineering use.
 # ==================================================================================================
 CARBON_STEEL_WET_CO2_KINETICS = {
     'R2':  {'A': 1.8375e10 * 0.97, 'Ea_kJ_mol': 30.0},  # H2S + 3 NO2 -> SO2 + H2O + 3 NO
@@ -111,8 +110,7 @@ CARBON_STEEL_WET_CO2_KINETICS = {
     'r15_no2_cap_hill_n': 2.0,
     'r15_n2o_cap_ppm': 6.0,
     'r15_n2o_cap_hill_n': 20.0,
-    # R15's O2-presence gate (see rhs()/__init__ docstring): 0.0 disables it (exact no-op)
-    # until calibrated for the specific brief/extended zero-O2-feed windows it targets.
+    # A zero reference disables the R15 feed-O2 gate.
     'r15_o2_presence_ref_ppm': 0.0,
     'r15_o2_presence_hill_n': 1.0,
     'r11_o2_ref_ppm': 2.0,
@@ -225,9 +223,7 @@ CARBON_STEEL_WET_CO2_KINETICS = {
     'wall_s8_k_intrinsic': 1.0e-9,         # [mol H2S / (m^2 s ppm)]
     'wall_s8_h2s_potency': 1.0,            # linear in H2S ppm
     'wall_s8_o2_potency': 0.5,             # sub-linear in O2 ppm
-    # Surface-catalysed SO2 oxidation (see _wall_so2_rate docstring): 0.0 (disabled) until
-    # calibrated -- new mechanism, targets a genuinely time/exposure-dependent SO2 depletion
-    # some experiments show late in a long, sustained-high-O2 run.
+    # Surface-catalysed SO2 oxidation is disabled at zero intrinsic rate.
     'wall_so2_k_intrinsic': 0.0,
     'wall_so2_potency': 1.0,
     'wall_so2_exposure_threshold_ppm_h': 0.0,
@@ -509,12 +505,7 @@ class CO2ImpurityKineticsModel:
                  # entirely (factor always 1.0, backward-compatible).
                  r15_o2_activation_ref_ppm=0.0,
                  r15_o2_activation_hill_n=2.0,
-                 # R15's NO2 Langmuir cap (see rhs()): saturates the EFFECTIVE NO2 concentration
-                 # feeding R15's forward term only, so a very high standing NO2 (far beyond any
-                 # experiment r15_o2_inhib was calibrated against) cannot drive an unbounded
-                 # NO2^4 forward rate purely because its own O2-inhibition gate happens to be
-                 # wide open (e.g. a genuinely zero-O2-feed window). ppm=0.0 (default) disables
-                 # it entirely (exact no-op, backward-compatible).
+                 # Limit effective NO2 in the forward R15 rate only. Zero disables the cap.
                  r15_no2_cap_ppm=0.0,
                  r15_no2_cap_hill_n=2.0,
                  # R15's N2O product brake (see rhs()): saturating gate on the FORWARD term,
@@ -524,17 +515,7 @@ class CO2ImpurityKineticsModel:
                  # (default) disables it entirely (exact no-op, backward-compatible).
                  r15_n2o_cap_ppm=0.0,
                  r15_n2o_cap_hill_n=2.0,
-                 # R15's O2-PRESENCE gate (see rhs()): keys off whether O2 is being FED AT ALL
-                 # (exogenous C_in[4]), unlike r15_o2_inhib_ref_ppm above which reacts to the
-                 # instantaneous/consumed O2 concentration. During a genuinely zero-O2-feed
-                 # window r15_o2_inhib is ALWAYS wide open (nothing left to inhibit with),
-                 # letting R15 run at full, unthrottled strength off whatever NO2 happens to be
-                 # standing -- this gate throttles that specific case while leaving R15 at full
-                 # strength whenever O2 is genuinely being fed (its normal operating regime,
-                 # including experiments that need R15's own O2 byproduct for their O2 targets).
-                 # Langmuir form (feed_ppm/(feed_ppm+ref)): ->0 only as feed->0, ->1 for ANY
-                 # nonzero feed given a small ref. ref_ppm=0.0 (default) disables it entirely
-                 # (factor always 1.0, backward-compatible).
+                 # Gate R15 on inlet O2 rather than vessel O2. Zero disables the gate.
                  r15_o2_presence_ref_ppm=0.0,
                  r15_o2_presence_hill_n=1.0,
                  # R11's forward rate gets an O2-abundance boost (see rhs()): 0.0 (default)
@@ -588,13 +569,7 @@ class CO2ImpurityKineticsModel:
         self.rho_m_reference = float(rho_m_reference)
         self._f_phase = self._compute_f_phase()
 
-        # R5's reverse-term NO activity, decoupled from the shared/global phi_dict['NO'] used by
-        # R4/R7/R11/R13 (that global value is a tuned fix for R4's 2NO+O2->2NO2 over-recycling
-        # specifically, only relevant when O2 is co-fed -- applying that same suppression inside
-        # R5's own reverse term is unrelated to R4 and, at high-NO2/no-O2 feeds (no R4 activity to
-        # correct for), silently starves R5's reverse reaction and lets HNO3 run away well past
-        # its true equilibrium. Default 1.0 (ideal fugacity, consistent with NO2/H2O/HNO3 already
-        # being treated as ideal elsewhere) so R5 alone reaches its own genuine equilibrium point.
+        # Keep the reverse R5 activity independent of the global NO fugacity override.
         self.r5_no_activity = 1.0
 
         # R4's forward-term NO activity, decoupled from the shared/global phi_dict['NO'] for the
@@ -772,12 +747,7 @@ class CO2ImpurityKineticsModel:
         y_H2O,sat = P_sat_H2O(T) / (phi_H2O * P), with ``P_sat_H2O(T)`` from the Antoine
         equation and ``phi_H2O`` the water fugacity coefficient already computed by
         ``_calculate_srk_fugacities`` for the bulk gas (assumes the condensed phase is
-        essentially pure water, i.e. x_H2O ~ 1, gamma ~ 1). ``phi_H2O`` is what captures the
-        *real* (non-ideal) SRK behaviour of water in dense/supercritical CO2 -- the actual
-        physical reason the solubility departs from the naive ideal-gas value -- while
-        reusing the single VLE calculation already performed at construction rather than
-        issuing extra NeqSim flashes (repeated flashes are unreliable in this environment's
-        JVM/JPype setup, see AGENTS notes).
+        essentially pure water, i.e. x_H2O ~ 1, gamma ~ 1).
         """
         T_C = T_K - 273.15
         log10_p_mmhg = 8.07131 - 1730.63 / (233.426 + T_C)   # Antoine eq., water, 1-100 C
@@ -1482,33 +1452,14 @@ class CO2ImpurityKineticsModel:
         self._f_phase = self._compute_f_phase()
 
     def set_phi_override(self, species_name, value):
-        """Force ``phi_dict[species_name]`` to ``value``, overriding whatever the SRK flash
-        computed for it. Pure Python attribute set (no NeqSim flash), always safe to call.
-
-        See ``set_ideal_fugacity`` for the ``value=1.0`` case. Values other than 1.0 are a tuned
-        adjustment on top of that -- e.g. NO's SRK phi (~10 at -26C/31bar) makes R4 (2 NO + O2
-        -> 2 NO2) pull essentially all the NO produced by R2/R12/R13 straight back to NO2 (see
-        AGENTS notes); reducing phi_NO below 1 weakens that pull and lets a genuine steady-state
-        NO residual persist, at the cost of being a tuned rather than a generally derived value.
-        """
+        """Override the species fugacity coefficient without repeating the SRK flash."""
         self.phi_dict[species_name] = float(value)
         self._phi_overrides[species_name] = float(value)
         if species_name == 'H2O':
             self._water_solubility_ppm_base = self._calculate_water_solubility_ppm(self.T, self.P)
 
     def set_ideal_fugacity(self, species_name):
-        """Force ``phi_dict[species_name]`` to 1.0 (ideal-mixture assumption), overriding
-        whatever the SRK flash computed for it.
-
-        The raw SRK flash can give NO2/HNO3 fugacity
-        coefficients so extreme (~0.008 and ~0.0002 at -26C/31bar) that R5 (NO2 + H2O -> HNO3 +
-        NO) makes literally zero progress in any realistic time, while a `kij` correction large
-        enough to unstick the forward reaction leaves the reverse reaction still crippled by
-        HNO3's own tiny phi and overshoots the real equilibrium several-fold (see
-        `set_srk_kij` notes). Setting NO2/HNO3/H2O/NO to ideal (phi=1) instead reproduces the
-        This is a simplified treatment for trace species and requires case-specific review.
-        This is a pure Python attribute set (no NeqSim flash), always safe to call.
-        """
+        """Use a unit fugacity coefficient for the specified species."""
         self.set_phi_override(species_name, 1.0)
 
     def set_r5_no_activity(self, value):
@@ -1787,48 +1738,9 @@ class CO2ImpurityKineticsModel:
             self.o2_feed_lag_rise_tau_hours = float(rise_tau_hours)
 
     def apply_calibrated_profile(self, profile='carbon_steel_wet_co2'):
-        """Apply the general reference carbon-steel / wet-CO2 kinetics + wall-corrosion set.
+        """Apply the carbon-steel kinetics, fugacity overrides and wall reactions.
 
-        This is a single generic parameter set (see the module-level
-        ``CARBON_STEEL_WET_CO2_KINETICS`` dict for the full list of constants and their meaning
-        and units). It sets:
-          - Homogeneous gas-phase Arrhenius parameters for R2, R3a, R4, R5, R7, R10, R11, R12 and
-            R13 (R1 keeps its ``DEFAULT_KINETIC_PARAMS`` value -- deliberately uncalibrated/
-            extremely slow, per the reaction-speed guidance this set is built from).
-          - The phase-condensation multiplier for the heterogeneous R2/R12/R13 reactions.
-          - The wall-corrosion mechanism (HNO3 -> Fe(NO3)2, H2SO4 -> FeSO4, and O2 -> Fe2O3),
-            with the acid paths gated by the ``_water_saturation_fraction`` wetting index and
-            conservative 1:1 Fe:solid-product stoichiometry. The O2 path is additionally gated by
-            cumulative H2SO4/HNO3 ever produced (``CumH2SO4``/``CumHNO3``), tying rust formation
-            to real acid-exposure history rather than an ungated background rate. A carbonic-acid
-            path (CO2(aq) -> FeCO3, see ``_co2_aqueous_solubility_mol_l``) also exists in code
-            but is disabled by default (``wall_feco3_k_intrinsic=0.0``).
-          - NO2/HNO3/H2O treated as ideal fugacity (phi=1). The raw SRK fugacity coefficients
-            for these species (generic corresponding-states critical-property correlations, no
-            regressed CO2 kij) are extreme (phi~0.008/0.0002) at the cold/cryogenic conditions
-            typical of cold trace-component applications -- an extrapolation artefact for strongly polar/
-            associating species being modelled below their normal boiling points (NO2: 21C,
-            HNO3: 83C), not a measured value. Ideal fugacity is itself an approximation, but is
-            the one that reproduces an independent Gibbs-equilibrium estimate for a NO2/O2/H2O-
-            in-CO2 system; no better-grounded number is available (checked: NeqSim's own
-            GibbsReactor chemical-equilibrium solver does not reliably converge for this trace/
-            cryogenic system even with adaptive-step/Armijo/regularised algorithms, and the
-            regressed literature CO2/NO2 kij data, e.g. Camy et al. 2011, only covers
-            concentrated (>=15 mol%) mixtures at 25-55C, not trace ppm at -26C).
-          - NO's own fugacity coefficient fixed at 0.05 (tuned, not measured/derived): the raw
-            SRK value (~10) lets R4 (2NO+O2->2NO2) recycle essentially all produced NO straight
-            back to NO2, leaving no genuine NO to persist; 0.05 lets a real ~0.5ppm NO steady
-            state emerge instead, matching observations.
-          - R5's forward and reverse rates use the real Gibbs-free-energy-based Keq5 directly --
-            no extra multiplier on top of it.
-          - R5's reverse-term NO activity (``r5_no_activity``, see its docstring on ``__init__``)
-            is decoupled from the shared/global NO fugacity above, so high-NO2/no-O2 feeds (no
-            R4 activity) don't inherit R4's unrelated tuning and let HNO3 run away past its own
-            Gibbs-equilibrium bound.
-
-        It does not set reactor geometry, coupon area, or feed composition -- those are configured
-        separately (e.g. via ``configure_wall_corrosion(coupon_diameter_cm=..., ...)``) and are the
-        same regardless of which profile is applied. ``'carbon_steel_wet_co2'`` is the only profile.
+        Reactor geometry, coupon area and feed composition are configured separately.
         """
         if profile != 'carbon_steel_wet_co2':
             raise ValueError(f'Unknown profile: {profile}')
@@ -2512,12 +2424,7 @@ class CO2ImpurityKineticsModel:
         cum_o2_rate = 0.0
         r_wall_so2 = 0.0
         if self.wall_area_m2 > 0.0:
-            # Wall/corrosion severity is driven by how much of each species is physically
-            # present (mole-fraction ppm), NOT by the phi-scaled "reactive availability"
-            # concentration used for the homogeneous gas reactions above -- those are two
-            # different physical questions (see AGENTS notes: overriding a species' SRK phi
-            # for gas kinetics purposes must not silently rescale the wall-corrosion
-            # calibration, which was fit against the raw amount present).
+            # Wall rates use mole fractions, not fugacity-scaled gas concentrations.
             h2o_ppm_here = C_raw[5] / max(self.molar_density, 1e-9) * 1e6
             C_NO2_wall = C_raw[2]
             C_H2SO4_wall = C_raw[6]
@@ -2818,8 +2725,9 @@ class CO2ImpurityReactorExperiment:
     def run_experiment(self):
         if not self.phases:
             self.add_phase(10.0, {s: 0.0 for s in self.model.SPECIES}, "Phase 0: Pressurization & Pure CO2 Flow")
-            self.add_phase(20.0, {'SO2': 10.0, 'NO2': 10.0, 'O2': 10.0, 'H2O': 10.0}, "Phase 1: 10 ppm Without H2S")
-            self.add_phase(20.0, {'H2S': 10.0, 'SO2': 10.0, 'NO2': 10.0, 'O2': 10.0, 'H2O': 10.0}, "Phase 2: 10 ppm All Impurities")
+            feed = {'H2O': 25.0, 'SO2': 2.0, 'NO2': 1.0, 'O2': 8.0}
+            self.add_phase(20.0, feed, "Phase 1: Trace impurities")
+            self.add_phase(20.0, {**feed, 'H2S': 0.5}, "Phase 2: Add H2S")
 
         all_t_h = []
         all_ppm = {s: [] for s in self.model.SPECIES}
@@ -3085,31 +2993,16 @@ def _solve_wash_water_pH(co2_aq, nh3_t, h2so4_t, hno3_t, temp_kelvin=298.15):
 
 
 class AutoclaveExperiment:
-    """Notebook-friendly facade over :class:`CO2ImpurityReactorExperiment`.
+    """Example with synthetic inlet concentrations in ppm-mol::
 
-    Bundles the sequential A-I feed-schedule bookkeeping, the general calibrated
-    carbon-steel / wet-CO2 kinetics + wall-corrosion parameter set (same constants for every
-    experiment; see ``CARBON_STEEL_WET_CO2_KINETICS``), reaction-activity ranking and the
-    standard plot set behind a handful of methods, so a notebook only needs to supply reactor
-    geometry and a feed schedule:
-
-        autoclave = AutoclaveExperiment(volume_ml=530, mass_flow_g_h=150, diameter_cm=2,
-                                         temp_C=25, pressure_bar=20, material='carbon_steel',
-                                         coupon_diameter_cm=4.0, coupon_thickness_mm=1)
-        autoclave.set_phases(PHASES_FEED, termination_hour=305.0).run()
-        autoclave.get_values()                              # ppm vs time, all species
-        autoclave.build_plot('reactant species')
-        autoclave.build_plot('reaction products')
-        autoclave.get_reaction_table()                       # overall pathway ranking
-        autoclave.get_step_reaction_table()                  # ranking per A-I step
-        autoclave.build_plot('surface reaction products')
-        autoclave.build_plot('corrosion rate')
-        autoclave.get_surface_data()                         # corrosion numbers vs time
-        autoclave.get_mass_balance_table()                   # N/S/H/O closure check per phase
-        autoclave.get_wash_water_pH_table(water_mass_g=30.0)  # wash-water pH vs time
-        autoclave.build_plot('wash water pH', water_mass_g=30.0)
-        autoclave.get_autoclave_wash_table(wash_mass_g=30.0)  # IC-style SO4/NO3/NH4 vs time
-        autoclave.get_autoclave_wash_summary(wash_mass_g=30.0)  # end-of-run IC report layout
+        autoclave = AutoclaveExperiment(
+            volume_ml=330, diameter_cm=6.5, mass_flow_g_h=50,
+            pressure_bar=15, temp_C=-29, material='carbon_steel',
+            coupon_diameter_cm=2.5, coupon_thickness_mm=3,
+        )
+        feed = {'H2O': 25.0, 'H2S': 0.5, 'SO2': 2.0, 'NO2': 1.0, 'O2': 8.0, 'NO': 0.0}
+        autoclave.set_phases([(0.0, feed)], termination_hour=100.0).run()
+        concentrations = autoclave.get_values()
     """
 
 
@@ -3576,7 +3469,7 @@ class AutoclaveExperiment:
         """Per-phase N/S/H/O atom-balance closure check: fed in = outflow + gas-phase
         accumulation + wall-solid deposit, for every element.
 
-        For each A-I phase and each element E in {N, S, H, O}, computes (all in mmol):
+        For each phase and each element E in {N, S, H, O}, computes (all in mmol):
           - ``fed``: atoms entering with the feed stream over the phase duration.
           - ``outflow``: atoms leaving with the CSTR outflow (trapezoidal integral of
             outlet ppm(t) x molar throughput over the phase).
@@ -3749,10 +3642,8 @@ class AutoclaveExperiment:
         from the model's own cumulative "total ever produced" ODE states (``CumH2SO4``/
         ``CumHNO3``/``CumNH3``, see ``EXTRA_STATE_KEYS``), each a never-decreasing kmol/m^3-
         equivalent concentration. Multiplying by the reactor's own volume gives total moles ever
-        formed at each time point; dividing by the wash water's volume gives the IC-style
-        concentration a lab would measure after rinsing the vessel with ``wash_mass_g`` grams of
-        water. Reported as the measured ionic species (SO4^2-, NO3-, NH4+), matching real
-        ion-chromatography output, not the neutral parent acid/base (H2SO4/HNO3/NH3).
+        formed at each time point. Divide by the rinse volume to estimate concentrations
+        as SO4^2-, NO3- and NH4+ equivalents.
 
         Parameters
         ----------

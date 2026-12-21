@@ -7,8 +7,75 @@ import numpy as np
 
 from pages.neqsim_co2_kinetics import (
     CARBON_STEEL_WET_CO2_KINETICS, AutoclaveExperiment, CO2ImpurityKineticsModel,
-    MODEL_VERSION, R_GAS, SPECIES_ATOM_COUNTS, _water_response,
+    MODEL_VERSION, ORGANIC_FEEDS, ORGANIC_STOICH, OXYGEN_PROFILE, PASSIVATING_PROFILE, R_GAS, SPECIES_ATOM_COUNTS, _organic_rates,
+    _sulfide_response, _water_response,
 )
+
+
+class AutoclaveOrganicTests(unittest.TestCase):
+    def test_experimental_glycol_competition_preserves_nitrogen_split(self):
+        feed = dict.fromkeys(ORGANIC_FEEDS, 0.)
+        feed.update(TEG=np.array([0., 1., 2., 8.]), NO2=5., O2=0.)
+        original = _organic_rates(feed, 20.)
+        experimental = _organic_rates(feed, 20., oxygen_response=True)
+        self.assertGreater(original['R21'][2], original['R21'][1])
+        self.assertGreater(experimental['R21'][1], experimental['R21'][2])
+        self.assertLess(experimental['R21'][3], original['R21'][3])
+        self.assertEqual(experimental['R21'][0], 0.)
+        np.testing.assert_allclose(experimental['R21'], 4. * experimental['R26'])
+
+    def setUp(self):
+        model = CO2ImpurityKineticsModel
+        flash = (12., 'liquid', dict.fromkeys(model.SPECIES, 1.))
+        with patch.object(model, '_calculate_srk_fugacities', return_value=flash):
+            self.a = AutoclaveExperiment(330., 50., 6.5, 5., 100., material='inert')
+
+    def test_balanced_paths_follow_inventory_into_a_closed_hold_and_reset(self):
+        a = self.a
+        for key, reaction in ORGANIC_STOICH.items():
+            for element in 'CHNOS':
+                with self.subTest(reaction=key, element=element):
+                    self.assertEqual(sum(n * SPECIES_ATOM_COUNTS[s].get(element, 0)
+                                         for s, n in reaction.items()), 0)
+        feed = dict.fromkeys(ORGANIC_FEEDS, 3.)
+        feed['NO2'] = 12.
+        feed['O2'] = 2.
+        a.set_phases([(0., feed), (2., 0., {})], 4.).run()
+        split = np.searchsorted(a.t_h, 2.)
+        self.assertLess(a.ppm['MeOH'][-1], a.ppm['MeOH'][split])
+        self.assertGreater(a.ppm['MeONx'][-1], a.ppm['MeONx'][split])
+        self.assertTrue(set(ORGANIC_STOICH) <= set(a.get_reaction_table(0.)['Reaction']))
+        balance = a.get_mass_balance_table()
+        hold = balance[balance['Time (h)'] == '2-4']
+        self.assertIn('C', set(hold['Element']))
+        np.testing.assert_allclose(hold['Residual (mmol)'], 0., atol=1e-9)
+        a.build_plot('interactive reactions', reaction='R20', show=False)
+        a.set_phases([(0., {'MeOH': 0., 'NO2': 12.})], 1.).run()
+        self.assertEqual(tuple(a.ppm), CO2ImpurityKineticsModel.SPECIES)
+        self.assertNotIn('C', set(a.get_mass_balance_table()['Element']))
+
+    def test_transport_without_oxidant_and_late_dosing(self):
+        a = self.a
+        a.set_phases([(0., {}), (1., {'MeOH': 10., 'HCOOH': 10.})], 2.).run()
+        self.assertTrue(np.all(a.ppm['MeOH'][a.t_h <= 1.] == 0))
+        self.assertGreater(a.ppm['MeOH'][-1], 0.)
+        np.testing.assert_allclose(a.ppm['MeOH'], a.ppm['HCOOH'])
+        self.assertFalse(np.any(a.ppm['MeONx']))
+        for feed in ({'MeOH': -1.}, {'TEG': np.nan}, {'MeOHH': 5.}):
+            with self.subTest(feed=feed), self.assertRaises(ValueError):
+                a.set_phases([(0., feed)], 1.)
+
+    def test_alcohol_partition_preserves_no2_demand_and_respects_oxygen(self):
+        feed = dict.fromkeys(ORGANIC_FEEDS, 0.)
+        feed.update(MeOH=10., TEG=4., NO2=5., O2=0.)
+        lean = _organic_rates(feed, 12.)
+        rich = _organic_rates(dict(feed, O2=10.), 12.)
+        self.assertEqual(lean['R25'], 0.)
+        self.assertGreater(rich['R25'], 0.)
+        self.assertGreater(lean['R26'], 0.)
+        self.assertLess(rich['R20'], lean['R20'])
+        self.assertAlmostEqual(2 * rich['R20'] + rich['R25'], 2 * lean['R20'], places=16)
+        self.assertFalse(any(_organic_rates(dict(feed, NO2=0.), 12.).values()))
 
 
 class PlotVersionTests(unittest.TestCase):
@@ -52,6 +119,278 @@ class SteelSurfaceTests(unittest.TestCase):
             m = model(wall_area_m2=0.001)
             m.apply_calibrated_profile()
         return m
+
+    def test_reduced_cold_film_limits_no_turnover_and_favours_partial_oxidation(self):
+        m = self.calibrated_model()
+        m.T = 265.
+        neutral = (1.,) * 5
+        args = (6., 0., 1., 50., 12.)
+        self.assertEqual(m._film_selectivity(*args), neutral)
+        m.apply_calibrated_profile(OXYGEN_PROFILE)
+        partial, complete, recycle, wet, ammonia = m._film_selectivity(*args)
+        self.assertGreater(partial, m._film_selectivity(6., 10., 1., 50., 12.)[0])
+        self.assertTrue(0. < complete < 1. and 0. < recycle < 1.)
+        self.assertLess(wet, m._film_selectivity(6., 0., 10., 50., 12.)[3])
+        self.assertEqual(m._film_selectivity(0., 0., 0., 50., 12.), neutral)
+        self.assertLess(ammonia, m._film_selectivity(1., 0., 1., 50., 12.)[-1])
+        self.assertEqual(m._film_selectivity(6., 0., 1., 0., 12.)[-1], 1.)
+        self.assertEqual(m._film_selectivity(6., 0., 1., 50., 0.)[0], 1.)
+        m.wall_area_m2 = 0.
+        self.assertEqual(m._cold_no_access(6., 1.), 1.)
+        self.assertEqual(m._film_selectivity(*args), neutral)
+
+    def test_passive_film_needs_sulfide_for_partial_oxidation_but_not_no_blocking(self):
+        m = self.calibrated_model()
+        m.apply_calibrated_profile(PASSIVATING_PROFILE)
+        m.T = 258.
+        select = m._film_selectivity
+        cold = select(5., 0., 1., 50., 15.)
+        depleted = select(5., 0., 0., 50., 15.)
+        excess = select(5., 20., 1., 50., 15.)
+        self.assertGreater(cold[0], excess[0])
+        self.assertEqual(depleted[0], 1.)
+        self.assertEqual(depleted[-1], cold[-1])
+        self.assertTrue(0. < cold[-1] < excess[-1] <= 1.)
+        self.assertEqual(cold[1:4], (1., 1., 1.))
+        for args in [(0., 0., 1., 50., 15.), (5., 0., 1., 0., 15.), (5., 0., 1., 50., 0.)]:
+            self.assertEqual(select(*args), (1.,) * 5)
+        m.T = 298.
+        self.assertAlmostEqual(select(5., 0., 1., 50., 15.)[0], 1.)
+        m.wall_area_m2 = 0.
+        self.assertEqual(select(5., 0., 1., 50., 15.), (1.,) * 5)
+
+    def test_passive_cold_no_competition_limits_wet_steel_reduction(self):
+        m = self.calibrated_model()
+        m.T = 258.
+        m.apply_calibrated_profile()
+        unit = m.molar_density * 1.e-6
+        args = dict(C_NO2=unit, C_O2=0., C_H2S_raw=unit, C_O2_feed=10.*unit,
+                    h2o_ppm=50., cum_no2_exposure=500.*3600.*unit)
+        unblocked = m._wall_no2_rate(**args)
+        reference = m._wall_no2_rate(**args, C_NO=5.*unit)
+        basal = dict(args, C_H2S_raw=0., C_O2_feed=0., C_NO=unit)
+        sulfur_free = m._wall_no2_rate(**basal)
+        self.assertGreater(sulfur_free, 0.)
+        m.apply_calibrated_profile(PASSIVATING_PROFILE)
+        self.assertEqual(m._wall_no2_rate(**basal), sulfur_free)
+        self.assertEqual(m._wall_no2_rate(**args), unblocked)
+        self.assertTrue(0. < m._wall_no2_rate(**args, C_NO=5.*unit) < reference)
+
+    def test_passive_no2_screen_depends_on_density_and_oxide_per_area(self):
+        m = self.calibrated_model()
+        film = 1.e-4 * 1.e3 * m.wall_area_m2 / m.volume_ml
+
+        def rate(oxide, no2=1.):
+            unit = m.molar_density * 1.e-6
+            return m._wall_no2_rate(no2*unit, 30., C_H2S_raw=unit, C_O2=unit,
+                                    C_O2_feed=10.*unit, oxide=oxide)
+
+        m.molar_density = 1.
+        self.assertEqual(rate(film), rate(0.))
+        m.apply_calibrated_profile(PASSIVATING_PROFILE)
+        fresh, covered = rate(0.), rate(film)
+        self.assertTrue(0. < covered < fresh)
+        self.assertGreater(rate(film, 10.) / rate(0., 10.), covered / fresh)
+        m.wall_area_m2 *= 2.
+        self.assertAlmostEqual(rate(2.*film) / covered, 2.)
+        m.molar_density = 20.
+        self.assertGreater(rate(2.*film) / rate(0.), covered / fresh)
+        m.wall_area_m2 = 0.
+        self.assertEqual(rate(film), 0.)
+
+    def test_passive_mixed_sites_reverse_no_recycling_bias_with_density(self):
+        m = self.calibrated_model()
+        m.T = 276.
+
+        def recycling():
+            u = m.molar_density * 1.e-6
+            return (m._r4_mobility(u, 8.*u, 3.*u, 10.*u, 0., 1.)
+                    * m._film_selectivity(1., 10., 3., 50., 6.)[2])
+
+        for density in (1., 20.):
+            m.molar_density = density
+            m.apply_calibrated_profile()
+            reference = recycling()
+            m.apply_calibrated_profile(PASSIVATING_PROFILE)
+            if density == 1.:
+                self.assertGreater(recycling(), reference)
+            else:
+                self.assertTrue(0. < recycling() < reference)
+                self.assertEqual(m._film_selectivity(1., 10., 0., 50., 6.)[2], 1.)
+                self.assertEqual(m._film_selectivity(1., 10., 3., 0., 6.)[2], 1.)
+
+    def test_connected_sulfide_competes_only_for_promoted_dilute_redox(self):
+        m = self.calibrated_model()
+        m.molar_density = 1.
+        m.apply_calibrated_profile(OXYGEN_PROFILE)
+        rate = m._r2_effective_coefficient
+        self.assertLess(rate(1., 15.e-6, 1.e-6, 4.e-6), rate(1., 15.e-6, 1.e-6))
+        self.assertEqual(rate(1., 0., 1.e-6, 4.e-6), rate(1., 0., 1.e-6))
+        self.assertEqual(rate(1., 15.e-6, 1.e-6, 0.), rate(1., 15.e-6, 1.e-6))
+
+    def test_mixed_oxygen_uses_connected_sulfide_and_a_single_steel_flux_limit(self):
+        m = self.calibrated_model()
+        m.molar_density = 1.
+        m.apply_calibrated_profile()
+        args = (1.e-5, 30., 8.e-6, 0., 0.)
+        base = m._wall_o2_rate(*args, C_H2S_feed=3.e-6)
+        isolated = m._wall_o2_rate(*args)
+        m.apply_calibrated_profile(OXYGEN_PROFILE)
+        rate = m._wall_o2_rate(*args, C_H2S_feed=3.e-6)
+        self.assertGreater(rate, base)
+        self.assertEqual(m._wall_o2_rate(*args), isolated)
+        self.assertEqual(m._wall_o2_rate(0., *args[1:], C_H2S_feed=3.e-6), 0.)
+        self.assertEqual(m._wall_o2_rate(1.e-5, 30., 0., 0., 0., C_H2S_feed=3.e-6), 0.)
+        m.wall_o2_max_flux = 1.e-10
+        self.assertLessEqual(m._wall_o2_rate(*args, C_H2S_feed=3.e-6),
+                             m.wall_o2_max_flux * m.wall_area_m2 * 1.e3 / m.volume_ml)
+        m.wall_area_m2 = 0.
+        self.assertEqual(m._mixed_activation(8.e-6, 3.e-6), 0.)
+
+    def test_oxygen_profile_delays_only_unconditioned_cold_film(self):
+        m = self.calibrated_model()
+        m.T = 250.
+        args = (0., 30., 0., 1.)
+        initial = m._film_factors(*args, 0.)
+        mature = m._film_factors(*args, 1.)
+        m.apply_calibrated_profile(OXYGEN_PROFILE)
+        cold = m._film_factors(*args, 0.)
+        self.assertTrue(0. < cold[0] < initial[0] and 0. < cold[1] < initial[1])
+        self.assertEqual(m._film_factors(*args, 1.), mature)
+        m.apply_calibrated_profile()
+        self.assertEqual(m._film_factors(*args, 0.), initial)
+        m.material = 'inert'
+        with self.assertRaisesRegex(ValueError, 'carbon steel'):
+            m.apply_calibrated_profile(OXYGEN_PROFILE)
+
+    def test_oxide_screens_oxygen_by_area_and_no2_is_not_strong_acid(self):
+        m = self.calibrated_model()
+        m.apply_calibrated_profile(PASSIVATING_PROFILE)
+        ppm = m.molar_density * 1.e-6
+
+        def rate(n, acid=0., oxide=0.):
+            return m._wall_o2_rate(10*ppm, 30., n*ppm, acid*ppm, 0., oxide=oxide)
+
+        self.assertGreater(rate(10), rate(5))
+        self.assertLess(rate(10), 1.2 * rate(5))
+        film = 1.e-4 * 1.e3 * m.wall_area_m2 / m.volume_ml
+        partial = rate(5, oxide=film)
+        self.assertTrue(0 < partial < rate(5))
+        self.assertGreater(rate(5, 6., film)/rate(5, 6.), partial/rate(5))
+        m.wall_area_m2 *= 2
+        self.assertAlmostEqual(rate(5, oxide=2*film)/partial, 2.)
+        m.wall_area_m2 = 0.
+        self.assertEqual(rate(5, oxide=film), 0.)
+        m.apply_calibrated_profile()
+        self.assertNotIn('Fe2O3', m.EXTRA_STATE_KEYS)
+
+    def test_oxide_integrates_both_routes_across_phases_and_resets_on_rerun(self):
+        model = CO2ImpurityKineticsModel
+        flash = (20., 'liquid', dict.fromkeys(model.SPECIES, 1.))
+        with patch.object(model, '_calculate_srk_fugacities', return_value=flash):
+            with self.assertRaisesRegex(ValueError, 'requires carbon steel'):
+                AutoclaveExperiment(330., 50., 6.5, 5., 100., material='inert',
+                                    calibrated_profile=PASSIVATING_PROFILE)
+            a = AutoclaveExperiment(330., 50., 6.5, 5., 100., calibrated_profile=PASSIVATING_PROFILE)
+            a.set_phases([(0., {'O2': 8., 'NO2': 4., 'H2O': 30.}), (2., {})], termination_hour=4.)
+            with patch.object(model, '_wall_o2_rate', return_value=3.e-12), \
+                    patch.object(model, '_wall_no2_rate', return_value=6.e-12):
+                for _ in range(2):
+                    a.run()
+                    expected = 4.e-12 * a.t_h * 3600.
+                    np.testing.assert_allclose(a.wall_solid['Fe2O3'], expected, atol=1.e-15)
+                    surf = a.get_surface_data()
+                    np.testing.assert_allclose(surf.Fe2O3_mg, expected * a.volume_ml * a.M_FE2O3, atol=1.e-12)
+                    other = surf.FeCO3_mg/a.M_FECO3 + surf.FeNO32_mg/a.M_FE_NO3_2 + surf.FeSO4_mg/a.M_FE_SO4
+                    np.testing.assert_allclose(surf.Fe_lost_mg, (2*expected*a.volume_ml+other)*a.M_FE, atol=1.e-12)
+            label = f'Model v{MODEL_VERSION} · passivating steel'
+            fig, _ = a.build_plot('corrosion')
+            self.addCleanup(plt.close, fig)
+            self.assertIn(label, [t.get_text() for t in fig.texts])
+            self.assertEqual(a.build_plot('interactive reactions', show=False).layout.annotations[0].text, label)
+
+    def test_no2_storage_limits_and_sulfide_competition(self):
+        m = self.calibrated_model()
+        m.molar_density = 1.5
+        capacity = m.film_redox['no2_capacity_mol_m2'] * 1e3 * m.wall_area_m2 / m.volume_ml
+        exchange = m._no2_film_exchange
+        uptake, reaction, mobility = exchange(0., 3., 0., 60., 0.)
+        self.assertGreater(uptake, 0.)
+        self.assertEqual((reaction, mobility), (0., 1.))
+        self.assertLess(exchange(0., 3., 0., 60., 5.)[0], uptake)
+        self.assertEqual(exchange(0., 0., 1., 60., 0.)[:2], (0., 0.))
+        self.assertEqual(exchange(0., 3., 0., 0., 0.)[0], 0.)
+        release, reaction, mobility = exchange(capacity, 0., 1., 60., 0.)
+        self.assertLess(release, 0.)
+        self.assertEqual(exchange(capacity, 3., 0., 60., 0.)[0], release)
+        self.assertGreater(reaction, 0.)
+        self.assertTrue(0. < mobility < 1.)
+        m.wall_area_m2 = 0.
+        self.assertEqual(exchange(0., 3., 1., 60., 0.), (0., 0., 1.))
+
+    def test_dense_film_competition_requires_hydrated_oxidizing_sites(self):
+        m = self.calibrated_model()
+        partition = m._sulfide_film_partition
+        for args in [(1., 0., 40., 10.), (1., 2., 0., 10.), (1., 2., 40., 0.)]:
+            self.assertEqual(partition(*args), (1., 0.))
+        access, uptake = partition(1., 2., 40., 10.)
+        displaced, reduced = partition(10., 2., 40., 10.)
+        self.assertTrue(0. < access < displaced < 1.)
+        self.assertTrue(0. < reduced < uptake)
+        self.assertLess(partition(1., 2., 50., 10.)[0], access)
+        m.wall_area_m2 = 0.
+        self.assertEqual(partition(1., 2., 40., 10.), (1., 0.))
+
+    def test_partial_oxidation_needs_reactants_and_competes_with_product(self):
+        m = self.calibrated_model()
+        rate = m._partial_oxidation
+        extent, mobility = rate(1., 0., 1., 10., 50.)
+        inhibited, slower = rate(1., 5., 1., 10., 50.)
+        self.assertTrue(0. < inhibited < extent)
+        self.assertTrue(0. < slower < mobility <= 1.)
+        m.wall_area_m2 *= .5
+        self.assertAlmostEqual(rate(1., 0., 1., 10., 50.)[0] / extent, .5)
+        self.assertGreater(rate(1., 5., 1., 10., 50.)[1], slower)
+        for missing in (0, 2, 3, 4):
+            inputs = [1., 5., 1., 10., 50.]
+            inputs[missing] = 0.
+            self.assertEqual(rate(*inputs)[0], 0.)
+        m.wall_area_m2 = 0.
+        self.assertEqual(rate(1., 5., 1., 10., 50.), (0., 1.))
+
+    def test_dense_film_partition_fades_in_dilute_co2(self):
+        m = self.calibrated_model()
+        m.molar_density = 1.
+        access, uptake = m._sulfide_film_partition(1., 2., 50., 10.)
+        self.assertAlmostEqual(access, 1., places=10)
+        self.assertLess(uptake, 1.e-12)
+
+    def test_retained_nitrogen_and_disconnected_feed_in_closed_hold(self):
+        model = CO2ImpurityKineticsModel
+        flash = (1.5, 'gas', dict.fromkeys(model.SPECIES, 1.))
+        with patch.object(model, '_calculate_srk_fugacities', return_value=flash):
+            a = AutoclaveExperiment(300., 40., 6., 4., 25.)
+        feed = {'NO2': 4., 'H2O': 60., 'O2': 5.}
+        for idle in [{}, dict(feed, H2S=20., MeOH=10.)]:
+            a.set_phases([(0., feed), (3., 0., idle), (5., {'H2S': 2., 'H2O': 60.})], 8.).run()
+            pool = a.get_surface_data()['BoundNO2_umol'].to_numpy()
+            self.assertGreater(pool[np.searchsorted(a.t_h, 3.)], 0.)
+            self.assertGreater(pool[np.searchsorted(a.t_h, 5.)], pool[-1])
+            self.assertNotIn('MeOH', a.ppm)
+            history = np.vstack([pool, *a.ppm.values()])
+            if idle:
+                np.testing.assert_array_equal(history, reference)
+            else:
+                reference = history
+        rates = a._compute_reaction_rate_series()
+        self.assertGreater(max(rates['Film H2S']), 0.)
+        self.assertLess(min(rates['Film NO2']), 0.)
+        a.build_plot('interactive reactions', reaction='Film H2S', show=False)
+        balance = a.get_mass_balance_table()
+        hold = balance[balance['Time (h)'] == '3-5'].set_index('Element')
+        np.testing.assert_allclose(hold.loc[['N', 'O', 'S', 'H'], 'Residual (mmol)'], 0., atol=1e-7)
+        a.set_phases([(0., {})], 1.).run()
+        self.assertFalse(a.wall_solid['BoundNO2'].any())
 
     def test_optional_wall_paths_use_their_reactants_and_track_acid(self):
         m = self.calibrated_model()
@@ -101,6 +440,8 @@ class SteelSurfaceTests(unittest.TestCase):
         m.film_redox = None
         delta = enabled - m.rhs(0., state, rates)
         stored = delta[n + m.EXTRA_STATE_KEYS.index('FilmWater')]
+        bound = delta[n + m.EXTRA_STATE_KEYS.index('BoundNO2')]
+        salt = delta[n + m.EXTRA_STATE_KEYS.index('NH4HSO4')]
         self.assertGreater(stored, 0.)
         for species in ('NH3', 'HNO3', 'H2SO4'):
             formed = delta[m.SPECIES.index(species)]
@@ -109,8 +450,23 @@ class SteelSurfaceTests(unittest.TestCase):
         for element in ('N', 'S', 'H', 'O'):
             net = sum(value * SPECIES_ATOM_COUNTS[s].get(element, 0)
                       for s, value in zip(m.SPECIES, delta[:n]))
-            self.assertAlmostEqual(net + stored * SPECIES_ATOM_COUNTS['H2O'].get(element, 0),
-                                   0., delta=1e-14)
+            net += stored * SPECIES_ATOM_COUNTS['H2O'].get(element, 0)
+            net += bound * SPECIES_ATOM_COUNTS['NO2'].get(element, 0)
+            net += salt * {'N': 1, 'H': 5, 'S': 1, 'O': 4}[element]
+            self.assertAlmostEqual(net, 0., delta=1e-14)
+
+    def test_salt_draws_only_on_available_mobile_and_bound_pathways(self):
+        m = self.calibrated_model()
+        split = m._salt_branches
+        for inputs in [(0., 30., 10.), (2., 0., 10.), (2., 30., 0.)]:
+            self.assertEqual(split(*inputs, 1.e-5, 1.e-4, 1.e-8), (0., 0.))
+        mobile, bound = split(2., 30., 10., 1.e-5, 1.e-4, 1.e-8)
+        self.assertTrue(0. < mobile < 1.e-9)
+        self.assertTrue(0. < bound < 1.e-8)
+        self.assertEqual(split(2., 30., 10., 0., 1.e-4, 1.e-8), (0., bound))
+        self.assertEqual(split(2., 30., 10., 1.e-5, 1.e-4, 0.), (mobile, 0.))
+        m.wall_area_m2 = 0.
+        self.assertEqual(split(2., 30., 10., 1.e-5, 1.e-4, 1.e-8), (0., 0.))
 
     def test_film_releases_only_stored_water_after_feed_stops(self):
         m = self.calibrated_model()
@@ -316,7 +672,8 @@ class AutoclaveObservationTests(unittest.TestCase):
         a.volume_ml = 100
         a.material = 'carbon_steel'
         a.phase_bounds = [(0, 1), (1, 3), (3, 4)]
-        a.exp = SimpleNamespace(model=SimpleNamespace(wall_area_m2=0.001), phases=[
+        a.exp = SimpleNamespace(model=SimpleNamespace(wall_area_m2=0.001,
+                                film_redox=CARBON_STEEL_WET_CO2_KINETICS['film_redox']), phases=[
             dict(mass_flow_g_h=flow, feed_ppm={'NO2': 1., 'H2S': 2.})
             for flow in [44.0095, 0., 44.0095]])
         a.exp._phase_models = [SimpleNamespace(T=298.15) for _ in a.phase_bounds]
@@ -334,6 +691,20 @@ class AutoclaveObservationTests(unittest.TestCase):
         np.testing.assert_array_equal(a.get_outlet_ppm()['H2O'], [0.,10.,0.,0.,0.])
         with self.assertRaises(ValueError):
             a.get_outlet_ppm(-1)
+
+    def test_sulfide_signal_delays_and_returns_the_entire_pulse(self):
+        a = self.run_data
+        a.ppm['H2S'] = np.array([0., 10., 0., 0., 0.])
+        signal = a.get_outlet_ppm(100.)['H2S']
+        self.assertTrue(0. < signal[4] < signal[1] < 5.)
+        np.testing.assert_array_equal(signal[1:4], np.full(3, signal[1]))
+        np.testing.assert_array_equal(a.get_outlet_ppm()['H2S'], [0., 10., 0., 0., 0.])
+        hours = np.arange(0., 300., .25)
+        flow = np.where(hours[:-1] < 20., 40., 80.)
+        pulse = np.where(hours < 10., 10., 0.)
+        signal = _sulfide_response(hours, pulse, flow, 200.)
+        self.assertLess(signal[-1], 1e-12)
+        self.assertAlmostEqual(signal[1:] @ flow, ((pulse[1:] + pulse[:-1]) / 2) @ flow, places=7)
 
     def test_offgas_wash_collects_nothing_during_a_closed_hold(self):
         a = self.run_data
@@ -403,6 +774,21 @@ class AutoclaveObservationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             a.get_autoclave_wash_table(30,recovery=True)
 
+    def test_retained_salt_rinses_once_and_reserves_both_elements(self):
+        a = self.run_data
+        a.wall_solid['NH4HSO4'] = np.array([0., 5., 5., 5., 10.]) * 1.e-6
+        for key in ('CumH2SO4', 'CumNH3', 'CumHNO3'):
+            a.wall_solid[key][:] = 0.
+        for recovery in (False, True):
+            ions = a.get_autoclave_wash_table(30., recovery=recovery)
+            np.testing.assert_allclose(ions.NH4_umol, [0., .5, .5, .5, 1.])
+            np.testing.assert_allclose(ions.SO4_umol, ions.NH4_umol)
+        for key in ('CumH2SO4', 'CumNH3', 'CumHNO3'):
+            a.wall_solid[key][1:] = 1.e-3
+        ions = a.get_autoclave_wash_table(30., recovery=True)
+        np.testing.assert_allclose(ions.NH4_umol + ions.NO3_umol, a._fed_element_umol('N'))
+        self.assertTrue((ions.SO4_umol <= a._fed_element_umol('S')).all())
+
     def test_co_recovery_counts_paired_products_once_and_respects_feed(self):
         a = self.run_data
         a.wall_solid['CumPairedSO4'] = np.array([0., 3.5e-6, 3.5e-6, 3.5e-6, 7.e-6])
@@ -416,3 +802,20 @@ class AutoclaveObservationTests(unittest.TestCase):
         recovered = a.get_autoclave_wash_table(30, recovery=True)
         self.assertTrue((recovered.NH4_umol <= a._fed_element_umol('N')).all())
         self.assertTrue((recovered.SO4_umol <= a._fed_element_umol('S')).all())
+
+    def test_rinse_retention_uses_phase_temperature_and_no_dose_during_hold(self):
+        a = self.run_data
+        for phase in a.exp.phases:
+            phase['feed_ppm'].update(NO2=1000., H2S=500.)
+        a.wall_solid['CumNH3'][:] = 0.
+        a.wall_solid['CumH2SO4'] = np.array([0., 1., 1., 1., 2.]) * 1e-4
+        warm = a.get_autoclave_wash_table(30, recovery=True)
+        a.exp._phase_models[2].T = 248.15
+        mixed = a.get_autoclave_wash_table(30, recovery=True)
+        for ion in ['NO3_umol', 'SO4_umol']:
+            np.testing.assert_allclose(mixed[ion][:4], warm[ion][:4])
+            np.testing.assert_allclose(mixed[ion][1:4], mixed[ion].iloc[1])
+            self.assertGreater(mixed[ion].iloc[-1], warm[ion].iloc[-1])
+        a.wall_solid['FeNO32'] = np.ones(5) * 1e-4
+        a.wall_solid['CumHNO3'][:] = 0.
+        self.assertFalse(a.get_autoclave_wash_table(30, recovery=True).NO3_umol.any())
