@@ -1,18 +1,36 @@
 from pathlib import Path
 import sys
+from types import ModuleType
 import unittest
 from unittest.mock import patch
 
 import numpy as np
 from streamlit.testing.v1 import AppTest
 
+from pages import neqsim_co2_kinetics as kinetics
+
 
 class AutoclavePageTests(unittest.TestCase):
+    def test_warm_deployment_refreshes_missing_exports_and_rejects_old_results(self):
+        page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"
+        stale = ModuleType(kinetics.__name__)
+        stale.__file__ = kinetics.__file__
+        stale.AutoclaveExperiment = object
+        self.addCleanup(sys.modules.__setitem__, kinetics.__name__, kinetics)
+        sys.modules[kinetics.__name__] = stale
+        app = AppTest.from_file(str(page), default_timeout=60)
+        app.session_state['co2mm_autoclave'] = object()
+        app.run()
+        self.assertFalse(app.exception or app.error)
+        self.assertIn('Methanol (MeOH)', app.multiselect(key='co2mm_components').options)
+        self.assertNotIn('co2mm_autoclave', app.session_state)
+        self.assertTrue(any('Run the simulation again' in w.value for w in app.warning))
+
     def test_experimental_oxygen_label_follows_run_not_current_selection(self):
         page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"
         app = AppTest.from_file(str(page), default_timeout=60).run()
         app.checkbox(key='co2mm_oxygen_response').check().run()
-        model = sys.modules['neqsim_co2_kinetics'].CO2ImpurityKineticsModel
+        model = kinetics.CO2ImpurityKineticsModel
         def flash(reactor, temperature, pressure):
             reactor.thermodynamic_backend = 'test flash'
             return 20., 'liquid', dict.fromkeys(model.SPECIES, 1.)
@@ -29,7 +47,7 @@ class AutoclavePageTests(unittest.TestCase):
         page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"
         app = AppTest.from_file(str(page), default_timeout=60).run()
         app.checkbox(key='co2mm_passivating').check().run()
-        model = sys.modules['neqsim_co2_kinetics'].CO2ImpurityKineticsModel
+        model = kinetics.CO2ImpurityKineticsModel
 
         def flash(reactor, temperature, pressure):
             reactor.thermodynamic_backend = 'test flash'
@@ -93,7 +111,7 @@ class AutoclavePageTests(unittest.TestCase):
         app.button(key='co2mm_load_paste').click().run()
         self.assertEqual(app.multiselect(key='co2mm_components').value, ['MeOH'])
         self.assertEqual(app.dataframe[0].value.columns[-1], 'MeOH (ppm)')
-        model = sys.modules['neqsim_co2_kinetics'].CO2ImpurityKineticsModel
+        model = kinetics.CO2ImpurityKineticsModel
 
         def flash(reactor, temperature, pressure):
             reactor.thermodynamic_backend = 'test flash'
@@ -122,7 +140,6 @@ class AutoclavePageTests(unittest.TestCase):
     def test_default_coupon_and_edited_final_duration_reach_the_reactor(self):
         page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"
         app = AppTest.from_file(str(page), default_timeout=60).run()
-        kinetics = sys.modules['neqsim_co2_kinetics']
         header = next(block.value for block in app.main.markdown if kinetics.MODEL_LABEL in block.value)
         history = next(panel for panel in app.expander if panel.label == 'Version History')
         rows = [line.split('|') for line in history.markdown[0].value.splitlines()[2:]]
