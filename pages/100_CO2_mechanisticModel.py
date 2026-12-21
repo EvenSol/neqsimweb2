@@ -36,6 +36,11 @@ apply_theme()
 
 FEED_SPECIES = ('H2O', 'H2S', 'SO2', 'NO2', 'O2', 'NO')
 ORGANIC_FEEDS = _co2_kinetics.ORGANIC_FEEDS
+ORGANIC_NAMES = {
+    'MeOH': 'Methanol', 'TEG': 'Triethylene glycol', 'CH3CHO': 'Acetaldehyde',
+    'C4H6O': 'Crotonaldehyde', 'HCOOH': 'Formic acid', 'HCHO': 'Formaldehyde',
+    'CH3COOH': 'Acetic acid',
+}
 MATERIALS = ('carbon_steel', 'magnetite', 'stainless_steel', 'inert')
 DEFAULT_FINAL_PHASE_HOURS = 100.0
 MODEL_UPDATED = '19 December 2026'
@@ -127,27 +132,35 @@ elif material == 'carbon_steel' and st.checkbox(
 st.subheader("2️⃣ Feed schedule")
 st.caption("The vessel starts with pure CO₂ at the first row's pressure and temperature. "
            "Enter feed concentrations in ppm-mol; zero means no dosing.")
-st.caption("Optional columns after Label: methanol (MeOH), triethylene glycol (TEG), acetaldehyde "
-           "(CH3CHO), crotonaldehyde (C4H6O), formic acid (HCOOH), formaldehyde (HCHO) and "
-           "acetic acid (CH3COOH). Leave blank or zero for the original six-feed model.")
 
-FEED_COLUMNS = (
+if 'co2mm_imported_components' in st.session_state:
+    st.session_state.co2mm_components = st.session_state.pop('co2mm_imported_components')
+
+selected_components = st.multiselect(
+    "Optional feed components", ORGANIC_FEEDS, key='co2mm_components',
+    format_func=lambda sp: f"{ORGANIC_NAMES[sp]} ({sp})",
+    placeholder="Add a component, e.g. methanol",
+    help="Selected components appear after Label. Removing a component clears its feed values.",
+)
+active_organics = tuple(sp for sp in ORGANIC_FEEDS if sp in selected_components)
+BASE_COLUMNS = (
     ['Start (h)', 'Pressure (bar)', 'Temperature (C)', 'Mass flow (g/h)']
     + [f'{sp} (ppm)' for sp in FEED_SPECIES] + ['Label']
-    + [f'{sp} (ppm)' for sp in ORGANIC_FEEDS]
 )
+FEED_COLUMNS = BASE_COLUMNS + [f'{sp} (ppm)' for sp in active_organics]
 
 DEFAULT_FEED = {
     'Start (h)': 0.0, 'Pressure (bar)': 15.0, 'Temperature (C)': -29.0, 'Mass flow (g/h)': 50.0,
     **{f'{sp} (ppm)': 0.0 for sp in FEED_SPECIES}, 'Label': '',
-    **{f'{sp} (ppm)': 0.0 for sp in ORGANIC_FEEDS},
+    **{f'{sp} (ppm)': 0.0 for sp in active_organics},
 }
 
 if 'co2mm_feed_df' not in st.session_state:
     st.session_state.co2mm_feed_df = pd.DataFrame([DEFAULT_FEED])
-else:
-    st.session_state.co2mm_feed_df = st.session_state.co2mm_feed_df.reindex(
-        columns=FEED_COLUMNS, fill_value=0.0)
+elif list(st.session_state.co2mm_feed_df.columns) != FEED_COLUMNS:
+    # The editor keeps cell edits separate from its input until the schema changes.
+    edited = st.session_state.get('co2mm_edited_feed_df', st.session_state.co2mm_feed_df)
+    st.session_state.co2mm_feed_df = edited.reindex(columns=FEED_COLUMNS, fill_value=0.0)
 
 final_duration = st.number_input(
     "Final phase duration [h]", min_value=0.01, value=DEFAULT_FINAL_PHASE_HOURS, step=1.0,
@@ -155,18 +168,17 @@ final_duration = st.number_input(
 )
 
 with st.expander("📋 Paste from Excel (replaces the whole table)"):
-    st.caption("Copy a cell range from Excel with columns in this exact order: "
-               + ", ".join(FEED_COLUMNS) + ". Paste below and click Load — this replaces "
-               "whatever is currently in the table. Header rows are detected and skipped "
-               "automatically, so you can copy your Excel headers along with the data.")
+    st.caption("Paste in table order: " + ", ".join(FEED_COLUMNS) + ". Header rows are skipped.")
+    st.caption("For wider ranges, use the standard order after Label: " + ", ".join(ORGANIC_FEEDS)
+               + ". Nonzero doses add their components to the table.")
     pasted_text = st.text_area("Pasted range", key='co2mm_paste_area', height=120,
                                 placeholder="0\t15\t-29\t50\t25\t0.5\t2\t1\t8\t0\tExample")
     if st.button("Load pasted data", key='co2mm_load_paste'):
-        parsed_rows = []
+        data_rows = []
         skipped_header_lines = 0
-        for line_number, line in enumerate(pasted_text.strip('\n').splitlines(), 1):
-            line = line.strip()
-            if not line:
+        for line_number, line in enumerate(pasted_text.splitlines(), 1):
+            line = line.strip(' ')
+            if not line.strip():
                 continue
             if '\t' in line:
                 cells = line.split('\t')
@@ -186,8 +198,18 @@ with st.expander("📋 Paste from Excel (replaces the whole table)"):
             if not numeric_ok:
                 skipped_header_lines += 1
                 continue
-            row = dict(numeric_values)
-            for i, col in enumerate(FEED_COLUMNS[4:], start=4):
+            data_rows.append((line_number, numeric_values, cells))
+
+        # Use one layout for the whole paste, even if some rows omit trailing cells.
+        paste_columns = FEED_COLUMNS
+        if any(len(cells) > len(FEED_COLUMNS) for _, _, cells in data_rows):
+            paste_columns = BASE_COLUMNS + [f'{sp} (ppm)' for sp in ORGANIC_FEEDS]
+        parsed_rows = []
+        for line_number, row, cells in data_rows:
+            if len(cells) > len(paste_columns):
+                st.error(f"Line {line_number}: too many columns. Check the optional components and column order.")
+                st.stop()
+            for i, col in enumerate(paste_columns[4:], start=4):
                 raw = cells[i].strip() if i < len(cells) else ''
                 if col == 'Label':
                     row[col] = raw
@@ -202,7 +224,13 @@ with st.expander("📋 Paste from Excel (replaces the whole table)"):
                         st.stop()
             parsed_rows.append(row)
         if parsed_rows:
-            st.session_state.co2mm_feed_df = pd.DataFrame(parsed_rows)
+            imported = pd.DataFrame(parsed_rows)
+            if paste_columns != FEED_COLUMNS:
+                enabled = [sp for sp in ORGANIC_FEEDS
+                           if sp in active_organics or imported[f'{sp} (ppm)'].gt(0).any()]
+                st.session_state.co2mm_imported_components = enabled
+                imported = imported[BASE_COLUMNS + [f'{sp} (ppm)' for sp in enabled]]
+            st.session_state.co2mm_feed_df = imported
             msg = f"Loaded {len(parsed_rows)} row(s), replacing the table."
             if skipped_header_lines:
                 msg += f" Skipped {skipped_header_lines} non-numeric header line(s)."
@@ -221,7 +249,7 @@ column_config = {
                                                       default=DEFAULT_FEED['Mass flow (g/h)']),
     'Label': st.column_config.TextColumn('Label', default=''),
 }
-for sp in FEED_SPECIES + ORGANIC_FEEDS:
+for sp in FEED_SPECIES + active_organics:
     column_config[f'{sp} (ppm)'] = st.column_config.NumberColumn(f'{sp} (ppm)', min_value=0.0,
                                                                   format="%.3f", default=0.0)
 
@@ -235,6 +263,7 @@ feed_df = st.data_editor(
 
 _row_defaults = {col: ('' if col == 'Label' else 0.0) for col in FEED_COLUMNS}
 feed_df = feed_df.fillna(_row_defaults)
+st.session_state.co2mm_edited_feed_df = feed_df
 
 if st.button("➕ Add row", key='co2mm_add_row'):
     new_row = DEFAULT_FEED.copy()
@@ -255,7 +284,7 @@ def _build_phases(df: pd.DataFrame):
     rows = rows[rows['Pressure (bar)'] > 0].sort_values('Start (h)')
     phases = []
     for _, row in rows.iterrows():
-        feed = {sp: float(row.get(f'{sp} (ppm)', 0.0) or 0.0) for sp in FEED_SPECIES + ORGANIC_FEEDS}
+        feed = {sp: float(row[f'{sp} (ppm)']) for sp in FEED_SPECIES + active_organics}
         phases.append((float(row['Start (h)']), {
             'pressure_bar': float(row['Pressure (bar)']),
             'temp_C': float(row['Temperature (C)']),
