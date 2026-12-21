@@ -4,27 +4,24 @@ CO₂ Autoclave Exposure Simulator (AES) — Streamlit Page
 .
 """
 
-import importlib.util
 import math
 import re
-import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import altair as alt
 import pandas as pd
 import streamlit as st
 
+from process_chat.runtime_imports import import_local_symbols
 from theme import apply_theme
 
-_MODEL_MODULE_NAME = 'neqsim_co2_kinetics'
-if _MODEL_MODULE_NAME in sys.modules:
-    _co2_kinetics = sys.modules[_MODEL_MODULE_NAME]
-else:
-    _spec = importlib.util.spec_from_file_location(
-        _MODEL_MODULE_NAME, Path(__file__).with_name('neqsim_co2_kinetics.py'))
-    _co2_kinetics = importlib.util.module_from_spec(_spec)
-    sys.modules[_MODEL_MODULE_NAME] = _co2_kinetics
-    _spec.loader.exec_module(_co2_kinetics)
+_co2_kinetics = SimpleNamespace(**import_local_symbols(
+    'pages.neqsim_co2_kinetics',
+    ('AutoclaveExperiment', 'MODEL_LABEL', 'MODEL_VERSION', 'ORGANIC_FEEDS',
+     'ORGANIC_SPECIES', 'PASSIVATING_PROFILE', 'OXYGEN_PROFILE'),
+    project_root=Path(__file__).resolve().parents[1],
+))
 AutoclaveExperiment = _co2_kinetics.AutoclaveExperiment
 
 st.set_page_config(
@@ -323,7 +320,10 @@ if run_clicked:
 
 autoclave = st.session_state.get('co2mm_autoclave')
 
-if autoclave is None:
+if autoclave is not None and not isinstance(autoclave, AutoclaveExperiment):
+    del st.session_state.co2mm_autoclave
+    st.warning("The simulator was updated. Run the simulation again to refresh the results.")
+elif autoclave is None:
     st.info("Configure the reactor/feed schedule above and click **Run simulation** to see results.")
 else:
     st.divider()
