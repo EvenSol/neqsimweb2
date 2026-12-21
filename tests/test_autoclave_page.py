@@ -1,6 +1,6 @@
 from pathlib import Path
 import sys
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -13,18 +13,24 @@ from pages import neqsim_co2_kinetics as kinetics
 class AutoclavePageTests(unittest.TestCase):
     def test_warm_deployment_refreshes_missing_exports_and_rejects_old_results(self):
         page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"
-        stale = ModuleType(kinetics.__name__)
-        stale.__file__ = kinetics.__file__
-        stale.AutoclaveExperiment = object
         self.addCleanup(sys.modules.__setitem__, kinetics.__name__, kinetics)
-        sys.modules[kinetics.__name__] = stale
-        app = AppTest.from_file(str(page), default_timeout=60)
-        app.session_state['co2mm_autoclave'] = object()
-        app.run()
-        self.assertFalse(app.exception or app.error)
-        self.assertIn('Methanol (MeOH)', app.multiselect(key='co2mm_components').options)
-        self.assertNotIn('co2mm_autoclave', app.session_state)
-        self.assertTrue(any('Run the simulation again' in w.value for w in app.warning))
+        for missing in ('ORGANIC_FEEDS', 'PASSIVATING_PROFILE', 'OXYGEN_PROFILE'):
+            with self.subTest(missing=missing):
+                stale = ModuleType(kinetics.__name__)
+                vars(stale).update(vars(kinetics))
+                delattr(stale, missing)
+                stale.AutoclaveExperiment = SimpleNamespace
+                sys.modules[kinetics.__name__] = stale
+                model = SimpleNamespace()
+                if missing == 'OXYGEN_PROFILE':
+                    model.passivating = False
+                app = AppTest.from_file(str(page), default_timeout=60)
+                app.session_state['co2mm_autoclave'] = stale.AutoclaveExperiment(exp=SimpleNamespace(model=model))
+                app.run()
+                self.assertFalse(app.exception or app.error)
+                self.assertIn('Methanol (MeOH)', app.multiselect(key='co2mm_components').options)
+                self.assertNotIn('co2mm_autoclave', app.session_state)
+                self.assertTrue(any('Run the simulation again' in w.value for w in app.warning))
 
     def test_web_runs_ignore_previous_profile_selections(self):
         page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"

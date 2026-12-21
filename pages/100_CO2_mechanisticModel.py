@@ -18,7 +18,9 @@ from theme import apply_theme
 
 _co2_kinetics = SimpleNamespace(**import_local_symbols(
     'pages.neqsim_co2_kinetics',
-    ('AutoclaveExperiment', 'MODEL_LABEL', 'MODEL_VERSION', 'ORGANIC_FEEDS', 'ORGANIC_SPECIES'),
+    # Require both profile exports so older engines reload before we inspect saved results.
+    ('AutoclaveExperiment', 'MODEL_LABEL', 'MODEL_VERSION', 'ORGANIC_FEEDS',
+     'ORGANIC_SPECIES', 'PASSIVATING_PROFILE', 'OXYGEN_PROFILE'),
     project_root=Path(__file__).resolve().parents[1],
 ))
 AutoclaveExperiment = _co2_kinetics.AutoclaveExperiment
