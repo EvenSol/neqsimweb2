@@ -320,12 +320,6 @@ else:
     st.subheader("3️⃣ Results")
     result_model = autoclave.exp.model
     st.caption(f"Last simulation: {result_model.model_label} · {autoclave.material}")
-    if autoclave.exp.model.organic_stoich is not None:
-        st.info("Experimental organic screening: apparent rates use bulk ppm, not organic fugacities. "
-                "Alcohol oxidation to NO and the organic products are hypotheses, not confirmed pathways. "
-                "Formic and acetic acids are transported without further reaction. Organic acid "
-                "dissociation, separate solvent phases and organic contributions to wash pH, "
-                "ion recovery and corrosion are not modelled directly.")
 
     tab_summary, tab_species, tab_reactions, tab_surface, tab_wash_water, tab_wash_ic = st.tabs([
         "Autoclave summary", "Species vs time", "Reaction rates", "Surface & corrosion",
