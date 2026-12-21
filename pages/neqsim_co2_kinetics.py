@@ -13,6 +13,7 @@ import warnings
 from copy import copy
 
 import matplotlib.pyplot as plt
+from matplotlib.colors import to_hex
 import numpy as np
 import pandas as pd
 from matplotlib.ticker import MaxNLocator
@@ -27,13 +28,15 @@ else:
     SCIPY_IMPORT_ERROR = None
 
 
-MODEL_VERSION = '2.0.1'
+MODEL_VERSION = '2.9.0'
 MODEL_LABEL = f'Model v{MODEL_VERSION}'
+PASSIVATING_PROFILE = 'carbon_steel_passivating'
+OXYGEN_PROFILE = 'carbon_steel_oxygen_response'
 
 
-def _layout_model_plot(fig):
+def _layout_model_plot(fig, label):
     """Reserve space above the axes so the version survives tight image exports."""
-    fig.suptitle(MODEL_LABEL, x=0.985, ha='right', fontsize=10, color='#526673')
+    fig.suptitle(label, x=0.985, ha='right', fontsize=10, color='#526673')
     fig.tight_layout()
 
 
@@ -150,7 +153,33 @@ CARBON_STEEL_WET_CO2_KINETICS = {
         'no_water_ref_ppm2': 50.0, 'transport_water_half_ppm': 200.0, 'transport_gain': 400.0,
         'fresh_water_half_ppm': 100.0, 'fresh_nox_gain': 400.0, 'nitric_partition_gain': 80.0,
         'hydration_transport_half': 30.0, 'wall_oxygen_transport': 0.25,
+        'oxide_screen_mol_m2': 1.e-4, 'oxide_acid_half_ppm': 3.0, 'oxide_no2_half_ppm': 2.0,
+        'mixed_sulfide_half_ppm': 3.5, 'mixed_no2_half_ppm': 8.,
+        'mixed_recycling_gain': 6., 'mixed_oxygen_gain': 120., 'cold_induction_gain': 50.,
+        'cold_no_half_ppm': 2.,
+        'cold_oxygen_half_ppm': 2.,
+        'passive_site_gain': 55.,
+        'passive_no2_breakthrough_ppm': 3., 'passive_no2_screen_ratio': .5,
+        'passive_r2_sulfide_half_ppm': 2.,
+        'passive_recycling_gain': 12., 'passive_dense_oxygen_half_ppm': 5.,
+        'passive_dense_partial_gain': 4., 'passive_dense_competition': 6.,
+        'passive_basal_gain': 1.,
+        'partial_gain': 1.5,
+        'recycling_competition': 2.,
+        'wet_so2_half_ppm2': 500.,
+        'wall_water_half_ppm': 40.,
+        'wet_oxidation_competition': .5,
         'dry_no2_exposure_half_ppm_h': 400.0,
+        'no2_capacity_mol_m2': 0.006, 'no2_uptake_per_ppm_h': 50.0,
+        'no2_release_per_h': 0.03, 'bound_reduction_per_h': 0.8,
+        'methanol_half_ppm': 0.25, 'no2_competition_ppm2': 5.0,
+        'dilute_recycling_gain': 70.0,
+        'bound_recycling_gain': 1400.0, 'no2_relief_ppm': 0.15,
+        'hydration_half_kmol_m3': 8.e-4, 'no2_displacement': 7.0,
+        'sulfide_blocking': 500.0, 'sulfide_uptake_per_h': 6.0,
+        'wet_sulfide_recycling_gain': 15.0, 'recycling_water_ref_ppm': 50.0,
+        'partial_oxidation_m_h': 0.2, 'product_half_ppm': 2.0, 'so2_recycling_length_m': 24.0,
+        'salt_branch_max': 0.5, 'salt_sulfide_water_ratio': 0.075, 'salt_dilution_ppm': 30.0,
         'so2_ref_ppm': 5.0, 'sulfuric_ref_ppm': 0.75,
         'oxidation_per_hour': 30.0, 'oxidation_acid_half_ppm': 30.0,
         'oxygen_half_ppm': 1.0, 'water_half_ppm': 10.0,
@@ -364,6 +393,45 @@ def _fractional_activity(concentration, exponent, floor=MIN_CONCENTRATION_FLOOR)
     return concentration * (concentration + floor) ** (exponent - 1.0)
 
 
+# Apparent rates in 1/(ppm-mol h). Product pools close the elemental
+# balance; neither their identity nor their recovery in a rinse is known.
+ORGANIC_FEEDS = ('MeOH', 'TEG', 'CH3CHO', 'C4H6O', 'HCOOH', 'HCHO', 'CH3COOH')
+ORGANIC_SPECIES = ORGANIC_FEEDS + ('MeONx', 'TEGONx', 'C4H6N2O5', 'C6H12O5')
+ORGANIC_K = {'MeOH': 0.22, 'TEG': 0.8, 'aldehyde': 0.0025, 'C4H6O': 0.009}
+ORGANIC_STOICH = {
+    'R20': {'MeOH': -2, 'NO2': -2, 'MeONx': 1, 'H2O': 1},
+    'R21': {'TEG': -1, 'NO2': -2, 'TEGONx': 1},
+    'R22': {'CH3CHO': -1, 'NO2': -1, 'CH3COOH': 1, 'NO': 1},
+    'R23': {'C4H6O': -1, 'NO2': -2, 'C4H6N2O5': 1},
+    'R24': {'HCHO': -1, 'NO2': -1, 'HCOOH': 1, 'NO': 1},
+    'R25': {'MeOH': -1, 'NO2': -1, 'O2': -0.5, 'HCOOH': 1, 'NO': 1, 'H2O': 1},
+    'R26': {'TEG': -1, 'NO2': -2, 'C6H12O5': 1, 'NO': 2, 'H2O': 1},
+}
+
+
+def _organic_rates(ppm, molar_density, oxygen_response=False):
+    """Net extents in kmol/m3/s for scalar solver or vector reporting inputs."""
+    scale = ppm['NO2'] * molar_density * 1e-6 / 3600.0
+    # Two contacting sites: stronger apparent affinity also shifts the rate maximum.
+    teg_half, teg_gain = (1., 2.5) if oxygen_response else (2., 1.)
+    teg = teg_gain * ppm['TEG'] / (1.0 + ppm['TEG'] / teg_half)**2
+    # Split the same NO2 demand between nitrogen retention and oxidation.
+    # Only the methanol oxidation branch also consumes molecular oxygen.
+    methanol = ORGANIC_K['MeOH'] * ppm['MeOH'] * scale
+    glycol = ORGANIC_K['TEG'] * teg * scale
+    oxidized_methanol = methanol * 0.30 * ppm['O2'] / (1.0 + ppm['O2'])
+    oxidized_glycol = glycol * 0.20
+    return {
+        'R20': 0.5 * (methanol - oxidized_methanol),
+        'R21': glycol - oxidized_glycol,
+        'R22': ORGANIC_K['aldehyde'] * ppm['CH3CHO'] * scale,
+        'R23': ORGANIC_K['C4H6O'] * ppm['C4H6O'] * scale,
+        'R24': ORGANIC_K['aldehyde'] * ppm['HCHO'] * scale,
+        'R25': oxidized_methanol,
+        'R26': oxidized_glycol,
+    }
+
+
 class CO2ImpurityKineticsModel:
     """Screen impurity reactions in CO2 with empirical kinetic and surface models.
 
@@ -377,9 +445,20 @@ class CO2ImpurityKineticsModel:
 
     EXTRA_STATE_KEYS = ('FeSO4', 'FeNO32', 'CumH2SO4', 'CumHNO3', 'CumNO2Exposure', 'LaggedO2',
                         'CumO2Exposure', 'LaggedO2Feed', 'CumNH3', 'AcidSiteActivity', 'FilmWater',
-                        'CumPairedSO4')
+                        'CumPairedSO4', 'BoundNO2', 'NH4HSO4')
 
     SUPPORTED_MATERIALS = ('carbon_steel', 'magnetite', 'stainless_steel', 'inert')
+    organic_stoich = None
+
+    def _set_autoclave_organics(self, enabled):
+        self.SPECIES = type(self).SPECIES
+        self.organic_stoich = None
+        if enabled:
+            self.SPECIES += ORGANIC_SPECIES
+            self.organic_stoich = np.array([
+                [coefficients.get(s, 0.) for coefficients in ORGANIC_STOICH.values()]
+                for s in self.SPECIES
+            ])
 
     def __init__(self, T_kelvin=298.15, P_bar=100.0, water_ppm=50.0, material='carbon_steel',
                  condensation_exponent=0.0,
@@ -593,6 +672,8 @@ class CO2ImpurityKineticsModel:
         self.wall_h2so4_potency = float(wall_h2so4_potency)
         self.wall_no2_k_intrinsic = float(wall_no2_k_intrinsic)
         self.film_redox = None
+        self.passivating = False
+        self.oxygen_response = False
         self.wall_no2_basal_fraction = 0.0
         self.wall_no2_basal_half_ppm = 0.0
         self.wall_no2_basal_no_ref_ppm = 0.0
@@ -671,11 +752,33 @@ class CO2ImpurityKineticsModel:
             return 1.0
         return (self.molar_density / self.rho_m_reference) ** self.condensation_exponent
 
-    def _acid_enhancement(self, C_NO2, C_H2SO4, C_HNO3):
-        """NO2-dosing-driven gating factor for the wall O2 sink (dimensionless)."""
+    @property
+    def model_label(self):
+        if self.oxygen_response:
+            return MODEL_LABEL + ' · experimental O₂ response'
+        return MODEL_LABEL + (' · passivating steel' if self.passivating else '')
+
+    def _acid_enhancement(self, C_NO2, C_H2SO4, C_HNO3, oxide=0.0):
+        if self.passivating:
+            return self._oxide_enhancement(self._strong_acid_ppm(C_H2SO4, C_HNO3),
+                                           C_NO2 * 1e6 / self.molar_density, oxide)
         total_acid_ppm = (max(C_NO2, 0.0) + max(C_H2SO4, 0.0) + max(C_HNO3, 0.0)) \
             / max(self.molar_density, 1e-9) * 1e6
         return self._acid_enhancement_from_ppm(total_acid_ppm)
+
+    def _oxide_coverage(self, oxide, screening=1.):
+        capacity = self.film_redox['oxide_screen_mol_m2'] * 1.e3 * self.wall_area_m2 / self.volume_ml
+        return -np.expm1(-screening * np.maximum(oxide, 0.) / capacity)
+
+    def _oxide_enhancement(self, acid_ppm, no2_ppm, oxide):
+        """O2 promotion on steel with retained Fe2O3 [kmol/m3]."""
+        p = self.film_redox
+        # Overlapping oxide patches screen the metal. Strong acids can
+        # expose sites; NO2 promotes uptake but is not itself an acid.
+        protected = self._oxide_coverage(oxide)
+        active = 1.0 - protected / (1.0 + (acid_ppm / p['oxide_acid_half_ppm'])**4)
+        promoter = no2_ppm / (1.0 + no2_ppm / p['oxide_no2_half_ppm'])
+        return active * (self._acid_enhancement_from_ppm(acid_ppm) + self.wall_acid_gain * promoter)
 
     def _acid_enhancement_from_ppm(self, total_acid_ppm):
         enhancement = self.wall_acid_background + self.wall_acid_gain * total_acid_ppm ** self.wall_acid_exponent
@@ -804,12 +907,84 @@ class CO2ImpurityKineticsModel:
         return settings[reaction + '_k_ref'] * np.exp(settings[reaction + '_ea_kj_mol'] * 1000.0
                                                      / R_GAS * (1.0 / 298.15 - 1.0 / self.T))
 
-    def _r2_effective_coefficient(self, dense_coefficient, no2, h2s=0.0):
+    def _mixed_sulfide_loading(self, sulfide):
+        """Apparent dilute-phase site loading, not a stored inventory."""
+        if not (self.oxygen_response or self.passivating) or self.wall_area_m2 <= 0. or sulfide is None or sulfide <= 0.:
+            return 0.
+        half = self.film_redox['mixed_sulfide_half_ppm'] * self.molar_density * 1.e-6
+        return self._dilute_redox_weight()**2 * sulfide**2 / (half**2 + sulfide**2)
+
+    def _mixed_activation(self, no2, sulfide):
+        loading = self._mixed_sulfide_loading(sulfide)
+        if not loading or no2 <= 0.:
+            return 0.
+        half = self.film_redox['mixed_no2_half_ppm'] * self.molar_density * 1.e-6
+        return loading * no2**4 / (half**4 + no2**4)
+
+    def _cold_no_access(self, no_ppm, coverage):
+        """Limit the sixth-order NO response on occupied cold sites."""
+        if not self.oxygen_response or self.wall_area_m2 <= 0.:
+            return 1.
+        loading = max(no_ppm, 0.) / self.film_redox['cold_no_half_ppm']
+        return 1. / (1. + 2. * coverage * (1. - self._dilute_redox_weight())**2
+                     * self._r7_cold_factor() * loading**5)
+
+    def _cold_oxygen_access(self, oxygen_ppm):
+        """Apparent fraction of reduced sites available on a passivating film."""
+        return 1. / (1. + (max(oxygen_ppm, 0.) / self.film_redox['cold_oxygen_half_ppm'])**4)
+
+    def _film_selectivity(self, no_ppm, oxygen_ppm, h2s_ppm, water_ppm, so2_ppm):
+        """Empirical mobilities for R2, R13, R4, R12 and R7, not equilibrium shifts."""
+        if not (self.oxygen_response or self.passivating) or self.wall_area_m2 <= 0.:
+            return 1., 1., 1., 1., 1.
+        p = self.film_redox
+        # A hydrated SO2-rich film is a kinetic hypothesis, not a computed solid fraction.
+        coverage = self._reactant_activation_factor(
+            max(water_ppm, 0.) * max(so2_ppm, 0.), p['wet_so2_half_ppm2'], 6.)
+        cold = (1. - self._dilute_redox_weight()) * self._r7_cold_factor()
+        no = max(no_ppm, 0.) / p['cold_no_half_ppm']
+        if self.passivating:
+            # Shared NO coverage inhibits R7. Promotion of the signed R2 rate
+            # also requires sulfide and slow exchange; it vanishes at depletion.
+            access = self._cold_oxygen_access(oxygen_ppm)
+            loading = p['passive_site_gain'] * coverage * cold * no**2 / (1. + no**2)
+            sulfide = max(h2s_ppm, 0.)
+            occupied = sulfide / (sulfide + p['site_half_ppm'])
+            partial = loading * access * cold * (1. - self._film_exchange())**3 * occupied
+            # On exchanging, oxygenated films, adjacent vacant and sulfide sites
+            # favour partial oxidation and compete with NO recycling.
+            h = sulfide / p['site_half_ppm']
+            mixed = self._film_exchange()**2 * h / (1. + h**2)
+            mixed *= max(so2_ppm, 0.) / (p['product_half_ppm'] + max(so2_ppm, 0.))
+            mixed *= self._reactant_activation_factor(water_ppm, p['wall_water_half_ppm'], 6.)
+            mixed *= self._reactant_activation_factor(oxygen_ppm, p['passive_dense_oxygen_half_ppm'], 4.)
+            partial += p['passive_dense_partial_gain'] * mixed * self._h2s_no2_temperature_factor()**2
+            recycle = 1. / (1. + p['passive_dense_competition'] * mixed)
+            return 1. + partial, 1., recycle, 1., 1. / (1. + loading * np.sqrt(access))
+        oxygen = max(oxygen_ppm, 0.) / p['cold_oxygen_half_ppm']
+        reduced = cold**2 * no**2 / ((1. + no**2) * (1. + oxygen**2))
+        partial = p['partial_gain'] * reduced
+        # Mixed occupied/vacant sites peak at intermediate sulfide loading.
+        s = max(h2s_ppm, 0.) / p['site_half_ppm']
+        mixed = self._film_exchange() * 2. * s / (1. + s**2)
+        recycling = p['recycling_competition'] * reduced
+        return (1. + coverage * partial, 1. - coverage * 2. * partial / (1. + 2. * partial),
+                1. - coverage * recycling / (1. + recycling),
+                1. / (1. + p['wet_oxidation_competition'] * mixed**2),
+                self._cold_no_access(no_ppm, coverage))
+
+    def _r2_effective_coefficient(self, dense_coefficient, no2, h2s=0.0, h2s_feed=None):
         weight = self._dilute_redox_weight()
         if weight <= 0.0 or dense_coefficient <= 0.0:
             return dense_coefficient
         activation = self._reactant_activation_factor(no2, self.dilute_redox['r2_no2_ref_kmol_m3'],
                                                       self.dilute_redox['r2_no2_hill_n'])
+        if self.oxygen_response:
+            activation *= 1. - self._mixed_sulfide_loading(h2s)
+            activation /= 1. + self._mixed_sulfide_loading(h2s_feed)
+        elif self.passivating and self.wall_area_m2 > 0.:
+            half = self.film_redox['passive_r2_sulfide_half_ppm'] * self.molar_density * 1.e-6
+            activation *= 1. - weight**2 * self._reactant_activation_factor(h2s, half, 2.)
         dilute_coefficient = self._dilute_reference_rate('r2') \
             * (1.0 + self.dilute_redox['r2_no2_gain'] * activation)
         half = self.dilute_redox['r2_h2s_half_kmol_m3']
@@ -841,18 +1016,24 @@ class CO2ImpurityKineticsModel:
             no2, settings['r2_no2_ref_kmol_m3'], settings['r2_no2_hill_n'])
         sulfur = self._sulfur_catalyst_gate(h2s_raw, sulfuric_raw)
         promotion = 1.0 - (1.0 - background) * weight * (1.0 - sulfur) * (1.0 - no2_activation)
+        if self.oxygen_response or self.passivating:
+            gain = self.film_redox['passive_recycling_gain' if self.passivating else 'mixed_recycling_gain']
+            promotion *= 1. + gain * self._mixed_activation(no2, h2s_raw)
         loading = wetting * (h2s_raw / settings['r4_h2s_half_kmol_m3']) ** 2
         relief = 1.0 + (o2_raw / settings['r4_o2_relief_kmol_m3']) ** 2
         return mobility * promotion * (background + (1.0 - background) / (1.0 + loading / relief))
 
-    def _r13_dilute_factor(self, coefficient, r2_coefficient):
+    def _r13_dilute_factor(self, coefficient, r2_coefficient, no2_ppm):
         """Add dilute acid-branch mobility without altering stoichiometry or equilibrium."""
         settings = getattr(self, 'dilute_redox', None)
         if settings is None or coefficient <= 0.0 or r2_coefficient <= 0.0:
             return 1.0
         fraction = settings['r13_branch_fraction']
-        return 1.0 + self._dilute_redox_weight() ** 2 * fraction / (1.0 - fraction) \
-            * r2_coefficient / coefficient
+        promotion = self._dilute_redox_weight() ** 2 * fraction / (1.0 - fraction)
+        if self.passivating and self.wall_area_m2 > 0.:
+            # The sulfate branch requires more NO2 than partial sulfide oxidation.
+            promotion *= self._reactant_activation_factor(no2_ppm, self.film_redox['passive_no2_breakthrough_ppm'], 8.)
+        return 1.0 + promotion * r2_coefficient / coefficient
 
     def _bimolecular_encounter_factor(self, effective_rate_constant):
         """Finite encounter mobility for apparent bimolecular kinetics."""
@@ -909,6 +1090,13 @@ class CO2ImpurityKineticsModel:
 
         cold = dense * self._cold_so2_coverage(so2_ppm)
         sites = min(1.0, max(0.0, acid_sites))
+        if self.oxygen_response and self.T < 273.15:
+            # Cold, unconditioned sites slow both signed redox paths until acid sites develop.
+            chill = -np.expm1((self.T - 273.15) / p['cold_exchange_K'])
+            fresh_sites = dense**2 * wetting * chill * (1. - sites)**2 / (1. + (so2_ppm / p['site_half_ppm'])**2)
+            delay = 1. + p['cold_induction_gain'] * fresh_sites
+            encounter /= delay
+            oxidation /= delay
         water = water_ppm / (water_ppm + p['water_half_ppm'])
         acid4 = acid_ppm ** 4
         uptake = p['oxidation_per_hour'] / 3600.0 * cold * sites**2 * water \
@@ -931,6 +1119,91 @@ class CO2ImpurityKineticsModel:
     def _film_exchange(self):
         return (1.0 - self._dilute_redox_weight())**2 * np.exp(
             min(self.T - 273.15, 0.0) / self.film_redox['cold_exchange_K'])
+
+    def _no2_film_exchange(self, bound, no2_ppm, h2s_ppm, water_ppm, methanol_ppm):
+        """Net NO2 uptake, H2S reaction extent [kmol/m3/s] and reversible R4 mobility.
+
+        BoundNO2 is an apparent film inventory per reactor volume, not a
+        monolayer or an identified compound. Methanol competes for access.
+        """
+        p = self.film_redox
+        if p is None or self.wall_area_m2 <= 0.0:
+            return 0.0, 0.0, 1.0
+        capacity = p['no2_capacity_mol_m2'] * 1e3 * self.wall_area_m2 / self.volume_ml
+        free = 1.0 / (1.0 + methanol_ppm / p['methanol_half_ppm'])
+        wet = self._r3a_wetting_factor(water_ppm, 0.0, 0.0)
+        access = self._dilute_redox_weight()**2 * wet**4 * free
+        uptake = p['no2_uptake_per_ppm_h'] * access * max(0.0, capacity - bound) * no2_ppm
+        exchange = (uptake - p['no2_release_per_h'] * bound) / 3600.0
+        sulfide = h2s_ppm / (h2s_ppm + p['site_half_ppm'])
+        reduction = p['bound_reduction_per_h'] * bound * sulfide * free / (
+            3.0 * 3600.0 * (1.0 + no2_ppm**2 / p['no2_competition_ppm2']))
+
+        # Occupied wet sites inhibit recycling even after dissolved sulfide
+        # runs out. Mobile NO2 reduces this additional inhibition.
+        occupied = bound / capacity / (1.0 + (no2_ppm / p['no2_relief_ppm'])**2)
+        loading = access * (p['dilute_recycling_gain'] * sulfide + p['bound_recycling_gain'] * occupied)
+        wet_sulfide = (self._film_exchange() * self._h2s_no2_temperature_factor()
+                       * sulfide * water_ppm / p['recycling_water_ref_ppm'])
+        loading += p['wet_sulfide_recycling_gain'] * wet_sulfide**2 / (
+            1.0 + (no2_ppm / p['site_half_ppm'])**4)
+        return exchange, reduction, 1.0 / (1.0 + loading)
+
+    def _salt_branches(self, h2s_ppm, water_ppm, oxygen_ppm, no2, extra_uptake, bound_reduction):
+        """Divert existing mobile and bound NO2 pathways to retained NH4HSO4 equivalents.
+
+        Apparent competition, not a solubility product. The mobile path already
+        requires oxygen and water; the bound path needs both gates explicitly.
+        """
+        p = self.film_redox
+        if p is None or self.wall_area_m2 <= 0.0 or min(h2s_ppm, water_ppm, oxygen_ppm) <= 0.0:
+            return 0.0, 0.0
+        fraction = p['salt_branch_max'] * h2s_ppm**2 / (
+            h2s_ppm**2 + (p['salt_sulfide_water_ratio'] * water_ppm)**2)
+        fraction /= 1.0 + (water_ppm / p['salt_dilution_ppm'])**4
+        wet = water_ppm / (water_ppm + p['water_half_ppm'])
+        oxygen = oxygen_ppm / (oxygen_ppm + p['oxygen_half_ppm'])
+        return fraction * extra_uptake * no2 * oxygen, fraction * bound_reduction * wet * oxygen
+
+    def _partial_oxidation(self, h2s_ppm, so2_ppm, no2_ppm, oxygen_ppm, water_ppm):
+        """Apparent interfacial SO2 formation (kmol/m3/s) and signed R4 mobility.
+
+        The net stoichiometry is R2 + R4, not a new independent redox couple.
+        Assume product occupancy limits this route and competes for NO oxidation
+        at mixed sulfide/oxidant sites. Hydration is fitted, not a dew point.
+        """
+        p = self.film_redox
+        if p is None or self.wall_area_m2 <= 0.0 or min(h2s_ppm, water_ppm, oxygen_ppm) <= 0.0:
+            return 0.0, 1.0
+        water = (water_ppm / p['recycling_water_ref_ppm'])**6
+        oxygen = oxygen_ppm / (oxygen_ppm + p['oxygen_half_ppm'])
+        area_density = self.wall_area_m2 / (self.volume_ml * 1.e-6)
+        active = area_density * (self._film_exchange() * self._h2s_no2_temperature_factor())**2
+        active *= oxygen * water / (1.0 + water)
+        free = 1.0 / (1.0 + (so2_ppm / p['product_half_ppm'])**2)
+        sulfide = h2s_ppm / p['site_half_ppm']
+        no2 = no2_ppm * 1.e-6 * self.molar_density
+        extent = p['partial_oxidation_m_h'] * active * free * no2 * sulfide / (1.0 + sulfide**2) / 3600.0
+        mixed = sulfide / (1.0 + sulfide)**2
+        loading = p['so2_recycling_length_m'] * active * (1.0 - free) * mixed / (
+            1.0 + (no2_ppm / p['site_half_ppm'])**4)
+        return extent, 1.0 / (1.0 + loading)
+
+    def _sulfide_film_partition(self, no2_ppm, h2s_ppm, water_ppm, oxygen_ppm):
+        """Apparent R2/R13 accessibility and additional R19 coefficient [1/s]."""
+        p = self.film_redox
+        if p is None or self.wall_area_m2 <= 0.0 or min(h2s_ppm, water_ppm, oxygen_ppm) <= 0.0:
+            return 1.0, 0.0
+        water = water_ppm * self.molar_density * 1e-6
+        hydration = water / (water + p['hydration_half_kmol_m3'])
+        sulfide = h2s_ppm / (h2s_ppm + p['site_half_ppm'])
+        # Hypothesis: adjacent hydrated sulfide sites restrict direct encounters
+        # and favour oxidative uptake. Mobile NO2 displaces this coverage.
+        competition = oxygen_ppm**2 / (p['site_half_ppm']**2 + oxygen_ppm**2
+                                      + (p['no2_displacement'] * no2_ppm)**2)
+        coverage = competition * (self._film_exchange() * self._h2s_no2_temperature_factor()
+                                  * hydration * sulfide)**2
+        return 1.0 / (1.0 + p['sulfide_blocking'] * coverage), p['sulfide_uptake_per_h'] * coverage / 3600.0
 
     def _wet_no_inhibition(self, no_ppm, h2s_ppm, water_ppm, wetting, oxygen_feed):
         """NO product competition on wetted, sulfide-bearing, unpassivated sites."""
@@ -1003,14 +1276,14 @@ class CO2ImpurityKineticsModel:
         return ratio / (1.0 + ratio)
 
     def _wall_o2_rate(self, C_O2, h2o_ppm, C_NO2, C_H2SO4, C_HNO3, C_O2_feed=None,
-                     C_H2S_feed=None, transport=0.0):
+                     C_H2S_feed=None, transport=0.0, oxide=0.0):
         """O2-driven Fe2O3 wall-corrosion sink rate [kmol O2/(m^3 s)]: 4 Fe + 3 O2 -> 2
         Fe2O3.
         """
         if self.wall_area_m2 <= 0.0 or self.wall_k_intrinsic <= 0.0:
             return 0.0
         sat = self._water_saturation_fraction(h2o_ppm, C_H2SO4, C_HNO3)
-        enhancement = self._acid_enhancement(C_NO2, C_H2SO4, C_HNO3)
+        enhancement = self._acid_enhancement(C_NO2, C_H2SO4, C_HNO3, oxide)
         gas_phase = self._wall_gas_phase_enhancement(self.wall_o2_gas_phase_gain, sat=sat,
                                                       sat_ref=self.wall_o2_sat_ref)
         reference = self.wall_o2_feed_o2_ref_ppm
@@ -1026,6 +1299,12 @@ class CO2ImpurityKineticsModel:
             (o2_ppm ** self.wall_o2_potency)
         if self.film_redox is not None:
             flux *= 1.0 + self.film_redox['wall_oxygen_transport'] * transport
+        if self.oxygen_response:
+            # Sulfide supply relieves passivation; both contributions share one Fe oxidation flux cap.
+            mixed = self._mixed_activation(C_NO2, C_H2S_feed)
+            protection = self._feed_o2_passivation(C_O2_feed, self.wall_no2_feed_o2_ref_ppm,
+                                                    self.wall_no2_feed_o2_hill_n)
+            flux += self.wall_k_intrinsic * sat * o2_ppm * self.film_redox['mixed_oxygen_gain'] * mixed * protection
         if self.wall_o2_max_flux > 0.0:
             flux /= np.hypot(1.0, flux / self.wall_o2_max_flux)
         return flux * A_sv * 1e-3
@@ -1094,7 +1373,7 @@ class CO2ImpurityKineticsModel:
 
     def _wall_no2_rate(self, C_NO2, h2o_ppm, cum_no2_exposure=0.0, C_O2=None,
                        C_H2S_raw=0.0, C_H2SO4_raw=0.0, C_O2_feed=None, C_O2_lagged=None,
-                       C_NO=None):
+                       C_NO=None, oxide=0.0):
         """NO2 wall-corrosion sink rate [kmol NO2/(m^3 s)]: 2 Fe + 3 NO2 -> Fe2O3 + 3 NO."""
         if self.wall_area_m2 <= 0.0 or self.wall_no2_k_intrinsic <= 0.0:
             return 0.0
@@ -1145,6 +1424,16 @@ class CO2ImpurityKineticsModel:
             no_ppm, C_H2S_raw * 1e6 / self.molar_density, h2o_ppm,
             self._r3a_wetting_factor(h2o_ppm, C_H2SO4_raw, 0.0), C_O2_feed)
         activity *= wet_factor
+        if self.oxygen_response:
+            hydrated = self._reactant_activation_factor(h2o_ppm, self.film_redox['wall_water_half_ppm'], 6.)
+            activity *= self._cold_no_access(no_ppm, hydrated)
+        elif self.passivating and no_ppm > 0. and C_O2 is not None:
+            # NO competes on the sulfur-activated film, not the basal iron pathway.
+            p = self.film_redox
+            hydrated = self._reactant_activation_factor(h2o_ppm, p['wall_water_half_ppm'], 6.)
+            access = self._cold_oxygen_access(C_O2 * 1.e6 / self.molar_density)
+            cold = self._r7_cold_factor() * (1. - self._dilute_redox_weight())**2
+            activity /= 1. + hydrated * access * cold * (1. - self._film_exchange()) * no_ppm / p['cold_no_half_ppm']
         if self.wall_no2_basal_fraction > 0.0:
             # Direct Fe oxidation consumes no water. Allow a conditioned fraction
             # of otherwise dry sites, without activating the sulfur pathway.
@@ -1155,7 +1444,24 @@ class CO2ImpurityKineticsModel:
                 conditioned = dose / (dose + self.film_redox['dry_no2_exposure_half_ppm_h'])
                 vacant = 1.0 / (1.0 + max(h2o_ppm, 0.0) / self.film_redox['water_half_ppm'])
                 wet_factor += (1.0 - wet_factor) * vacant * coverage * conditioned
-            activity += wet_factor * self.wall_no2_basal_fraction * coverage * (1.0 - presence) / (1.0 + inhibition)
+            basal = self.wall_no2_basal_fraction
+            if self.film_redox is not None:
+                basal *= 1.0 + 0.5 * (1.0 - self._h2s_no2_temperature_factor())
+            if self.passivating:
+                # Mobile NO2 can reach lightly hydrated basal sites in warm dense CO2.
+                p = self.film_redox
+                vacant = 1. - self._reactant_activation_factor(h2o_ppm, p['wall_water_half_ppm'], 6.)
+                warm = self._film_exchange() * (1. - self._h2s_no2_temperature_factor())
+                basal *= 1. + p['passive_basal_gain'] * warm * vacant * coverage
+            activity += wet_factor * basal * coverage * (1.0 - presence) / (1.0 + inhibition)
+        if self.passivating:
+            # Retained oxide screens dilute-phase attack. NO2 can displace
+            # this protection less readily on sulfide-covered sites.
+            p = self.film_redox
+            sulfide = max(C_H2S_raw, 0.) * 1.e6 / self.molar_density / p['site_half_ppm']
+            displacement = (no2_ppm / p['passive_no2_breakthrough_ppm'])**8 / (1. + sulfide**6)
+            protected = self._oxide_coverage(oxide, p['passive_no2_screen_ratio'])
+            activity *= 1. - self._dilute_redox_weight()**2 * protected / (1. + displacement)
         return activity * self.wall_no2_k_intrinsic * arrhenius_factor * activation * \
             o2_gate * no2_term * A_sv * 1e-3
 
@@ -1201,7 +1507,7 @@ class CO2ImpurityKineticsModel:
     def get_wall_deposit_rates(self, C_O2, h2o_ppm, C_NO2, C_H2SO4, C_HNO3, C_H2S=0.0,
                                 cum_no2_exposure=0.0, C_O2_feed=None, C_O2_lagged=None,
                                 C_SO2=0.0, cum_o2_exposure=0.0, C_NO=None, C_O2_feed_lagged=None,
-                                C_H2S_feed=None, transport=0.0):
+                                C_H2S_feed=None, transport=0.0, oxide=0.0):
         """Return wall-pathway rates [kmol/(m3 s)] consistent with the species balances.
 
         Includes corrosion and catalytic pathways; a disabled pathway returns zero.
@@ -1209,14 +1515,15 @@ class CO2ImpurityKineticsModel:
         return {
             'r_wall_o2': self._wall_o2_rate(C_O2, h2o_ppm, C_NO2, C_H2SO4, C_HNO3,
                                             C_O2_feed=(C_O2_feed_lagged if self.o2_feed_lag_tau_hours > 0.0
-                                                       else C_O2_feed), C_H2S_feed=C_H2S_feed, transport=transport),
+                                                       else C_O2_feed), C_H2S_feed=C_H2S_feed, transport=transport,
+                                            oxide=oxide),
             'r_feco3': self._wall_feco3_rate(h2o_ppm, C_H2SO4, C_HNO3),
             'r_hno3_corrosion': self._wall_hno3_corrosion_rate(h2o_ppm, C_HNO3, C_H2SO4),
             'r_h2so4': self._wall_h2so4_rate(h2o_ppm, C_H2SO4, C_HNO3),
             'r_wall_no2': self._wall_no2_rate(C_NO2, h2o_ppm, cum_no2_exposure, C_O2=C_O2,
                                               C_H2S_raw=C_H2S, C_H2SO4_raw=C_H2SO4,
                                               C_O2_feed=C_O2_feed, C_O2_lagged=C_O2_lagged,
-                                              C_NO=C_NO),
+                                              C_NO=C_NO, oxide=oxide),
             'r_wall_s8': self._wall_s8_rate(C_H2S * self.phi_dict['H2S'], C_O2),
             'r_wall_so2': self._wall_so2_rate(C_SO2, h2o_ppm, C_O2, cum_o2_exposure),
         }
@@ -2196,9 +2503,16 @@ class CO2ImpurityKineticsModel:
             self.o2_feed_lag_rise_tau_hours = float(rise_tau_hours)
 
     def apply_calibrated_profile(self, profile='carbon_steel_wet_co2'):
-        """Apply the empirical carbon-steel/wet-CO2 reference parameter set."""
-        if profile != 'carbon_steel_wet_co2':
+        """Apply reference kinetics or one of the experimental steel alternatives."""
+        if profile not in ('carbon_steel_wet_co2', PASSIVATING_PROFILE, OXYGEN_PROFILE):
             raise ValueError(f'Unknown profile: {profile}')
+        if profile == PASSIVATING_PROFILE and self.material != 'carbon_steel':
+            raise ValueError('Oxide passivation requires carbon steel')
+        if profile == OXYGEN_PROFILE and self.material != 'carbon_steel':
+            raise ValueError('Experimental oxygen response requires carbon steel')
+        self.oxygen_response = profile == OXYGEN_PROFILE
+        self.passivating = profile == PASSIVATING_PROFILE
+        self.EXTRA_STATE_KEYS = type(self).EXTRA_STATE_KEYS + (('Fe2O3',) if self.passivating else ())
 
         for species in ('NO2', 'HNO3', 'H2O'):
             self.set_ideal_fugacity(species)
@@ -2694,6 +3008,7 @@ class CO2ImpurityKineticsModel:
         C_lagged_o2_feed = C_wall_solid[7] if len(C_wall_solid) > 7 else 0.0
         acid_sites = C_wall_solid[9] if len(C_wall_solid) > 9 else 0.0
         stored_water = C_wall_solid[10] if len(C_wall_solid) > 10 else 0.0
+        oxide = C_wall_solid[14] if self.passivating and len(C_wall_solid) > 14 else 0.0
 
         phi = self.phi_dict
         C_H2S   = max(0.0, C_raw[0] * phi['H2S'])
@@ -2744,11 +3059,17 @@ class CO2ImpurityKineticsModel:
             * self._o2_presence_gate(C_O2_feed, self.r2_o2_presence_ref_ppm,
                                      self.r2_o2_presence_hill_n) \
             * self._r2_no2_excess_gate(C_H2S_feed, C_NO2_feed)
-        r13_scale = f_phase * self._r13_rate_factor(C_NO2)
+        select2, select13, select4, select12, select7 = self._film_selectivity(
+            C_raw[3] * 1e6 / self.molar_density, C_raw[4] * 1e6 / self.molar_density,
+            C_raw[0] * 1e6 / self.molar_density, C_raw[5] * 1e6 / self.molar_density,
+            C_raw[1] * 1e6 / self.molar_density)
+        r2_scale *= select2
+        r13_scale = f_phase * self._r13_rate_factor(C_NO2) * select13
         r13_bimolecular_coefficient = k13_f * r13_scale \
             * max(C_NO2, self.r13_floor_kmol_m3) ** (self.r13_no2_order - 1.0)
-        r2_coefficient = self._r2_effective_coefficient(k2_f * r2_scale, C_NO2, C_H2S)
-        r13_dilute = self._r13_dilute_factor(r13_bimolecular_coefficient, r2_coefficient)
+        r2_coefficient = self._r2_effective_coefficient(k2_f * r2_scale, C_NO2, C_H2S, C_H2S_feed)
+        no2_ppm = C_raw[2] * 1e6 / self.molar_density
+        r13_dilute = self._r13_dilute_factor(r13_bimolecular_coefficient, r2_coefficient, no2_ppm)
         r13_scale *= r13_dilute
         r13_bimolecular_coefficient *= r13_dilute
         water_ppm = C_raw[5] / self.molar_density * 1e6
@@ -2758,6 +3079,17 @@ class CO2ImpurityKineticsModel:
         encounter, oxidation, uptake, hydration, transport, mobility, free_nitric = self._film_factors(
             C_raw[1] / self.molar_density * 1e6, water_ppm, C_raw[6], wetting, acid_sites, stored_water)
         C_HNO3 *= free_nitric
+        has_pool = len(C) > n_species + 12
+        bound_no2 = C_wall_solid[12] if has_pool else 0.0
+        methanol_ppm = C_raw[14] * 1e6 / self.molar_density if self.organic_stoich is not None else 0.0
+        exchange, bound_reduction, recycling = self._no2_film_exchange(
+            bound_no2, no2_ppm, h2s_ppm, water_ppm, methanol_ppm)
+        access, extra_uptake = self._sulfide_film_partition(
+            no2_ppm, h2s_ppm, water_ppm, C_raw[4] * 1e6 / self.molar_density)
+        encounter *= access
+        uptake += extra_uptake
+        if not has_pool:
+            exchange = 0.0
         h2s_no2_encounter = self._bimolecular_encounter_factor(
             (r2_coefficient + r13_bimolecular_coefficient) * (1.0 + transport))
         h2s_no2_encounter *= encounter * (1.0 + transport) * self._wet_no_inhibition(
@@ -2795,10 +3127,14 @@ class CO2ImpurityKineticsModel:
         r4 = k4_f * (C_NO_r4**2) * C_O2_r4 - k4_r * (C_NO2**2)
         r4 += self._r4_acid_film_rate_constant(cum_h2so4_ppm, C_raw[1] / self.molar_density * 1e6) \
             * (C_NO ** 2 * C_O2 - C_NO2 ** 2 / rates_dict['Keq4'])
-        r4 *= self._r4_mobility(C_raw[3], C_NO2, C_raw[0], C_raw[4], C_raw[6], wetting) * oxidation
+        r28, product_mobility = self._partial_oxidation(
+            h2s_ppm, C_raw[1] * 1.e6 / self.molar_density, no2_ppm, o2_ppm_r4, water_ppm)
+        r4 *= self._r4_mobility(C_raw[3], C_NO2, C_raw[0], C_raw[4], C_raw[6], wetting) * oxidation * recycling
+        r4 *= product_mobility * select4
         C_NO_r5 = max(0.0, C_raw[3] * self.r5_no_activity)
         r5 = self._r5_rate_factor(C_NO2) * (k5_f * (C_NO2**3) * C_H2O - k5_r * (C_HNO3**2) * C_NO_r5)
         r7 = self._r7_rate_factor(C_NO) * k7_f * C_H2S * C_NO * self._r7_water_activity(C_H2O)
+        r7 *= select7
         r10 = k10_f * C_NH3 * C_NO * C_O2 - k10_r * (C_N2O**4) * (C_H2O**6)
         r11_o2_boost = 1.0
         if self.r11_o2_ref_ppm > 0.0:
@@ -2810,13 +3146,20 @@ class CO2ImpurityKineticsModel:
         r12 = (k12_f * C_H2S * C_O2 * C_NO2_r12 - k12_r * C_H2SO4 * C_NO2_r12) \
             * (1.0 if self.r12_density_independent else f_phase ** self.r12_f_phase_exponent) \
             * self._r12_h2s_rate_factor(C_H2S)
-        r12 *= self._h2s_no2_temperature_factor()
+        r12 *= self._h2s_no2_temperature_factor() * select12
         C_NO2_r13 = C_NO2 ** self.r13_no2_order
         C_NO_r13 = C_NO ** self.r13_no2_order
         r13 = h2s_no2_encounter * r13_scale \
             * (k13_f * C_H2S * C_NO2_r13 - k13_r * C_H2SO4 * C_NO_r13)
         r13b, r19, paired_so4 = self._film_reaction_rates(
             r13, water_ppm, C_raw[2], o2_ppm_r4, uptake, h2s_ppm, no_ppm)
+        salt_mobile, salt_bound = 0.0, 0.0
+        if len(C) >= n_species + n_extra:
+            salt_mobile, salt_bound = self._salt_branches(
+                h2s_ppm, water_ppm, o2_ppm_r4, C_raw[2], extra_uptake, bound_reduction)
+            r19 -= salt_mobile
+            bound_reduction -= salt_bound
+        salt_rate = salt_mobile + salt_bound
         k15_f, k15_r = rates_dict.get('k15_f', 0.0), rates_dict.get('k15_r', 0.0)
         k16_f, k16_r = rates_dict.get('k16_f', 0.0), rates_dict.get('k16_r', 0.0)
         k17_f, k17_r = rates_dict.get('k17_f', 0.0), rates_dict.get('k17_r', 0.0)
@@ -2869,6 +3212,12 @@ class CO2ImpurityKineticsModel:
         R_NO    = + 3.0 * r2 + r3a - 2.0 * r4 + r5 - 6.0 * r7 - 4.0 * r10 - 2.0 * r11 + 4.0 * r13
         R_O2    = - 0.5 * r1 - r4 - 3.0 * r10 - 2.0 * r12 + 3.0 * r15 - 0.5 * r18 - 0.25 * r19
         R_H2O   = - r1 + r2 - r3a - r5 - 4.0 * r7 + 6.0 * r10 + r11 - r17 - 12.0 * r13b - 0.5 * r19
+        R_NO2 -= exchange + salt_mobile + r28
+        R_H2S -= bound_reduction + salt_rate + r28
+        R_O2 -= 0.25 * salt_rate + r28
+        R_SO2 += bound_reduction + r28
+        R_H2O += bound_reduction - 1.5 * salt_rate + r28
+        R_NO += 3.0 * bound_reduction + r28
         R_H2SO4 = + r1 + r3a + r12 + r13 + 7.0 * r13b
         R_HNO3  = + 2.0 * r5 + r17 + r18 + r19
         R_S8    = + 0.125 * r11
@@ -2903,6 +3252,7 @@ class CO2ImpurityKineticsModel:
         cum_no2_rate = 0.0
         cum_o2_rate = 0.0
         r_wall_so2 = 0.0
+        r_wall_o2 = r_wall_no2 = 0.0
         if self.wall_area_m2 > 0.0:
             h2o_ppm_here = C_raw[5] / max(self.molar_density, 1e-9) * 1e6
             C_NO2_wall = C_raw[2]
@@ -2919,7 +3269,8 @@ class CO2ImpurityKineticsModel:
                 cum_h2so4_rate += r_wall_so2
             r_wall_o2 = self._wall_o2_rate(C_O2, h2o_ppm_here, C_NO2_wall, C_H2SO4_wall, C_HNO3_wall,
                                            C_O2_feed=(C_lagged_o2_feed if self.o2_feed_lag_tau_hours > 0.0
-                                                      else C_O2_feed), C_H2S_feed=C_H2S_feed, transport=transport)
+                                                      else C_O2_feed), C_H2S_feed=C_H2S_feed, transport=transport,
+                                           oxide=oxide)
             R_O2 -= r_wall_o2
             if self.wall_consume_h2o:
                 R_H2O -= r_wall_o2
@@ -2936,7 +3287,7 @@ class CO2ImpurityKineticsModel:
                 r_wall_no2 = self._wall_no2_rate(C_NO2_wall, h2o_ppm_here, C_cum_no2_exposure,
                                                  C_O2=C_O2, C_H2S_raw=C_raw[0],
                                                  C_H2SO4_raw=C_raw[6], C_O2_feed=C_O2_feed,
-                                                 C_O2_lagged=C_lagged_o2, C_NO=C_raw[3])
+                                                 C_O2_lagged=C_lagged_o2, C_NO=C_raw[3], oxide=oxide)
                 R_NO2 -= r_wall_no2
                 R_NO += r_wall_no2
             cum_no2_rate = C_NO2_wall
@@ -2954,6 +3305,12 @@ class CO2ImpurityKineticsModel:
             R_H2S, R_SO2, R_NO2, R_NO, R_O2, R_H2O,
             R_H2SO4, R_HNO3, R_S8, R_NH3, R_N2O, R_H2, R_N2O4, R_HNO2
         ])
+        if self.organic_stoich is not None:
+            ppm = dict(zip(self.SPECIES, C_raw * (1e6 / self.molar_density)))
+            extents = _organic_rates(ppm, self.molar_density, self.oxygen_response)
+            changes = self.organic_stoich @ [extents[key] for key in ORGANIC_STOICH]
+            changes[:len(R_vector)] += R_vector
+            R_vector = changes
 
         if C_in is not None and space_time_sec is not None and space_time_sec > 0.0:
             if inflow_only:
@@ -2968,7 +3325,8 @@ class CO2ImpurityKineticsModel:
                                          cum_no2_rate, lagged_o2_rate, cum_o2_rate,
                                          lagged_o2_feed_rate, cum_nh3_rate,
                                          self._acid_site_response(C_raw[6], acid_sites), film_water_rate,
-                                         paired_so4])
+                                         paired_so4, exchange - 3.0 * bound_reduction - salt_bound, salt_rate,
+                                         (2.0 * r_wall_o2 + r_wall_no2) / 3.0])
             return np.concatenate([dC_dt_species, dC_dt_wall_solid[:len(C_wall_solid)]])
         return dC_dt_species
 
@@ -3166,7 +3524,7 @@ class CO2ImpurityReactorExperiment:
             raise ValueError(f'Phase mass flow must be non-negative, got {phase_mass_flow_g_h} g/h')
 
         feed = {s: 0.0 for s in self.model.SPECIES}
-        if isinstance(feed_ppm, dict):
+        if isinstance(feed_ppm, dict) and phase_mass_flow_g_h > 0.0:
             for k, v in feed_ppm.items():
                 if k in feed:
                     feed[k] = float(v)
@@ -3196,8 +3554,9 @@ class CO2ImpurityReactorExperiment:
     def run_experiment(self):
         if not self.phases:
             self.add_phase(10.0, {s: 0.0 for s in self.model.SPECIES}, "Phase 0: Pure CO2 Flow")
-            self.add_phase(20.0, {'SO2': 10.0, 'NO2': 10.0, 'O2': 10.0, 'H2O': 10.0}, "Phase 1: 10 ppm Without H2S")
-            self.add_phase(20.0, {'H2S': 10.0, 'SO2': 10.0, 'NO2': 10.0, 'O2': 10.0, 'H2O': 10.0}, "Phase 2: 10 ppm All Impurities")
+            feed = {'H2O': 25.0, 'SO2': 2.0, 'NO2': 1.0, 'O2': 8.0}
+            self.add_phase(20.0, feed, "Phase 1: Trace impurities")
+            self.add_phase(20.0, {**feed, 'H2S': 0.5}, "Phase 2: Add H2S")
 
         first_phase = self.phases[0]
         first_pressure = first_phase['pressure_bar'] if first_phase['pressure_bar'] is not None else self.target_P
@@ -3332,7 +3691,7 @@ class CO2ImpurityReactorExperiment:
             ax2.axvline(cum_t, color='black', linestyle=':', linewidth=1.5, alpha=0.7)
             ax3.axvline(cum_t, color='black', linestyle=':', linewidth=1.5, alpha=0.7)
 
-        _layout_model_plot(fig)
+        _layout_model_plot(fig, self.model.model_label)
 
         if save_path:
             fig.savefig(save_path, dpi=300, bbox_inches='tight')
@@ -3342,6 +3701,17 @@ class CO2ImpurityReactorExperiment:
 
 
 SPECIES_ATOM_COUNTS = {
+    'MeOH': {'C': 1, 'H': 4, 'O': 1},
+    'TEG': {'C': 6, 'H': 14, 'O': 4},
+    'CH3CHO': {'C': 2, 'H': 4, 'O': 1},
+    'C4H6O': {'C': 4, 'H': 6, 'O': 1},
+    'HCOOH': {'C': 1, 'H': 2, 'O': 2},
+    'HCHO': {'C': 1, 'H': 2, 'O': 1},
+    'CH3COOH': {'C': 2, 'H': 4, 'O': 2},
+    'MeONx': {'C': 2, 'H': 6, 'N': 2, 'O': 5},
+    'TEGONx': {'C': 6, 'H': 14, 'N': 2, 'O': 8},
+    'C4H6N2O5': {'C': 4, 'H': 6, 'N': 2, 'O': 5},
+    'C6H12O5': {'C': 6, 'H': 12, 'O': 5},
     'H2S':   {'H': 2, 'S': 1},
     'SO2':   {'S': 1, 'O': 2},
     'NO2':   {'N': 1, 'O': 2},
@@ -3388,10 +3758,40 @@ WATER_HALF_PPM = 7.5
 H2S_CONDITIONING_PPM_G_CM2 = 40.0
 H2S_WATER_CAPACITY_FACTOR = 8.0
 H2S_CONTACT_PPM_G_CM2 = 10.0
+H2S_STORAGE_G_CO2_PER_CM2 = 0.03
+H2S_SITE_CAPACITY_PPM_G_CM2 = 15.0
+H2S_HALF_PPM = 12.0
 COLD_CONTACT_SCALE_K = 20.0
 SULFATE_RECOVERY = 0.4
-NITRATE_RECOVERY = 0.001
+COLD_SULFATE_RECOVERY = 0.5
+RINSE_COLD_SPAN_K = 25.0
+SULFATE_DISPLACEMENT_MOL_M2 = 1.0
+NITRATE_CAPTURE_PER_NO2 = 0.00015
+COLD_NITRATE_CAPTURE_GAIN = 0.001
+IRON_NITRATE_RECOVERY = 0.2
 AMMONIUM_ACID_FRACTION = 0.25
+
+
+def _circuit_step(available, u, a, k, capacity):
+    """Implicit balance with linear holdup and finite Langmuir sites."""
+    v = (a + u) * k + capacity - available
+    root = np.sqrt(v * v + 4.0 * (a + u) * available * k)
+    y = 2.0 * available * k / (root + v) if v >= 0.0 else (root - v) / (2.0 * (a + u))
+    return y, a * y + capacity * y / (k + y)
+
+
+def _sulfide_response(hours, h2s, flow_g_h, area_cm2):
+    """External circuit response; no sulfur is consumed by this delay."""
+    stored = 0.0
+    signal = np.zeros_like(hours, dtype=float)
+    for i, u in enumerate(np.diff(hours) * flow_g_h / area_cm2):
+        if u == 0.0:
+            signal[i+1] = signal[i]
+            continue
+        available = stored + u * 0.5 * (h2s[i] + h2s[i+1])
+        signal[i+1], stored = _circuit_step(available, u, H2S_STORAGE_G_CO2_PER_CM2,
+                                            H2S_HALF_PPM, H2S_SITE_CAPACITY_PPM_G_CM2)
+    return signal
 
 
 def _water_response(hours, water, h2s, flow_g_h, area_cm2, temperature_c=None, initial_storage=0.0):
@@ -3418,11 +3818,7 @@ def _water_response(hours, water, h2s, flow_g_h, area_cm2, temperature_c=None, i
         capacity = WATER_SITE_CAPACITY_PPM_G_CM2 * (1.0 + (H2S_WATER_CAPACITY_FACTOR - 1.0) * conditioned)
         u *= contact
         available = stored + u * inlet
-        v = (a + u) * k + capacity - available
-        root = np.sqrt(v * v + 4.0 * (a + u) * available * k)
-        # Use the non-cancelling form of the positive quadratic root.
-        y = 2.0 * available * k / (root + v) if v >= 0.0 else (root - v) / (2.0 * (a + u))
-        stored = a * y + capacity * y / (k + y)
+        y, stored = _circuit_step(available, u, a, k, capacity)
         signal[i+1] = contact * y + (1.0 - contact) * inlet
     return signal
 
@@ -3493,6 +3889,18 @@ class AutoclaveExperiment:
         'R17': '2 NO2 + H2O -> HNO3 + HNO2',
         'R18': 'HNO2 + 0.5 O2 -> HNO3',
         'R19': 'NO2 + 0.25 O2 + 0.5 H2O -> HNO3 (oxidative film uptake)',
+        'R20': '2 MeOH + 2 NO2 -> MeONx + H2O (lumped organic N)',
+        'R21': 'TEG + 2 NO2 -> TEGONx (lumped organic N)',
+        'R22': 'CH3CHO + NO2 -> CH3COOH + NO (apparent oxidation)',
+        'R23': 'C4H6O + 2 NO2 -> C4H6N2O5 (lumped organic N)',
+        'R24': 'HCHO + NO2 -> HCOOH + NO (apparent oxidation)',
+        'R25': 'MeOH + NO2 + 0.5 O2 -> HCOOH + NO + H2O (apparent oxidation)',
+        'R26': 'TEG + 2 NO2 -> C6H12O5 + 2 NO + H2O (apparent oxidation)',
+        'R27': 'H2S + NO2 + 0.25 O2 + 1.5 H2O -> NH4HSO4 (retained equivalent)',
+        'R27B': 'H2S + bound NO2 + 0.25 O2 + 1.5 H2O -> NH4HSO4 (retained equivalent)',
+        'R28': 'H2S + NO2 + O2 -> SO2 + NO + H2O (apparent film pathway)',
+        'Film NO2': 'NO2 <-> bound NO2 (finite film inventory)',
+        'Film H2S': 'H2S + 3 bound NO2 -> SO2 + H2O + 3 NO',
         'Wall O2 / Fe2O3': '4 Fe + 3 O2 -> 2 Fe2O3 (surface path)',
         'Wall NO2 / Fe2O3': '2 Fe + 3 NO2 -> Fe2O3 + 3 NO (dry surface path)',
         'FeCO3 deposit': 'Fe + CO2(aq) + H2O -> FeCO3 + H2 (surface path, disabled by default)',
@@ -3518,6 +3926,12 @@ class AutoclaveExperiment:
         'R17': {'NO2': -2, 'H2O': -1, 'HNO3': 1, 'HNO2': 1},
         'R18': {'HNO2': -1, 'O2': -0.5, 'HNO3': 1},
         'R19': {'NO2': -1, 'O2': -0.25, 'H2O': -0.5, 'HNO3': 1},
+        **ORGANIC_STOICH,
+        'R27': {'H2S': -1, 'NO2': -1, 'O2': -0.25, 'H2O': -1.5},
+        'R27B': {'H2S': -1, 'O2': -0.25, 'H2O': -1.5},
+        'R28': {'H2S': -1, 'NO2': -1, 'O2': -1, 'SO2': 1, 'NO': 1, 'H2O': 1},
+        'Film NO2': {'NO2': -1},
+        'Film H2S': {'H2S': -1, 'SO2': 1, 'H2O': 1, 'NO': 3},
         'Wall O2 / Fe2O3': {'O2': -1},
         'Wall NO2 / Fe2O3': {'NO2': -1, 'NO': 1},
         'FeCO3 deposit': {'H2O': -1, 'H2': 1},
@@ -3606,9 +4020,12 @@ class AutoclaveExperiment:
         """
         def _unpack(entry):
             """-> (start_h, feed, label, mass_flow_g_h, temp_C, pressure_bar)."""
-            if len(entry) == 2 and isinstance(entry[1], dict) and (
-                    set(entry[1]) - set(self.exp.model.SPECIES)):
+            phase_keys = {'feed', 'feed_ppm', 'mass_flow_g_h', 'temp_C', 'pressure_bar', 'label', 'name'}
+            if len(entry) == 2 and isinstance(entry[1], dict) and phase_keys.intersection(entry[1]):
                 spec = entry[1]
+                unexpected = set(spec) - phase_keys
+                if unexpected:
+                    raise ValueError(f'Unexpected phase keys {sorted(unexpected)}; place species inside feed')
                 return (
                     float(entry[0]),
                     spec.get('feed', spec.get('feed_ppm', {})),
@@ -3644,6 +4061,13 @@ class AutoclaveExperiment:
         prev = {}
         for start, end, entry in zip(starts, ends, phases_feed):
             _, feed, override, phase_mass_flow_g_h, _, _ = _unpack(entry)
+            unknown = set(feed).difference(CO2ImpurityKineticsModel.SPECIES, ORGANIC_FEEDS)
+            if unknown:
+                raise ValueError(f'Unknown autoclave feed at {start} h: {sorted(unknown)}')
+            for species in ORGANIC_FEEDS:
+                value = feed.get(species, 0.)
+                if not isinstance(value, (float, int, np.number)) or not np.isfinite(value) or value < 0:
+                    raise ValueError(f'{species} at {start} h must be finite and non-negative')
             dur = end - start
             if dur <= 0:
                 raise ValueError(f'Phase at {start} h has non-positive duration {dur} h '
@@ -3651,6 +4075,8 @@ class AutoclaveExperiment:
             if phase_mass_flow_g_h < 0.0:
                 raise ValueError(
                     f'Phase at {start} h has negative mass flow {phase_mass_flow_g_h} g/h')
+            if phase_mass_flow_g_h == 0.0:
+                feed = {}
             label = override or self._phase_label(feed, prev, len(self.phases))
             self.phases.append((label, feed))
             self.phase_durations.append(dur)
@@ -3662,6 +4088,8 @@ class AutoclaveExperiment:
             cum += dur
 
         self.exp.clear_phases()
+        self.exp.model._set_autoclave_organics(
+            any(feed.get(s, 0.) > 0 for _, feed in self.phases for s in ORGANIC_FEEDS))
         for (name, feed), dur, entry in zip(self.phases, self.phase_durations, phases_feed):
             _, _, _, phase_mass_flow_g_h, phase_temp_C, phase_pressure_bar = _unpack(entry)
             self.exp.add_phase(
@@ -3716,7 +4144,7 @@ class AutoclaveExperiment:
         return np.searchsorted(ends, self.t_h[:-1], side='right')
 
     def get_outlet_ppm(self, water_contact_area_cm2=0.0, *, dry_circuit=False):
-        """Return expected analyser signals, optionally including water storage.
+        """Return expected analyser signals, optionally including water and H2S storage.
 
         Area is the effective wetted circuit area, not the corrosion coupon.
         Zero selects the raw reactor outlet. Below freezing, assume residual
@@ -3732,6 +4160,8 @@ class AutoclaveExperiment:
             flow = np.array([p['mass_flow_g_h'] for p in self.exp.phases])
             intervals = self._interval_phases()
             temperatures = np.array([m.T - 273.15 for m in self.exp._phase_models])
+            if 'H2S' in self.ppm:
+                outlet['H2S'] = _sulfide_response(self.t_h, self.ppm['H2S'], flow[intervals], water_contact_area_cm2)
             initial_storage = 0.0
             if not dry_circuit:
                 slow_fraction = -np.expm1(min(temperatures[0], 0.0) / COLD_CONTACT_SCALE_K)
@@ -3763,7 +4193,8 @@ class AutoclaveExperiment:
         t_h = self.t_h[mask]
         ppm = {s: v[mask] for s, v in self.ppm.items()}
         wall_solid = {s: v[mask] for s, v in self.wall_solid.items()}
-        C = {s: np.clip(ppm[s] * 1e-6 * rho_m * phi[s], 0.0, None) for s in model.SPECIES}
+        C = {s: np.clip(ppm[s] * 1e-6 * rho_m * phi[s], 0.0, None)
+             for s in CO2ImpurityKineticsModel.SPECIES}
         no_r5 = np.clip(ppm['NO'] * 1e-6 * rho_m * model.r5_no_activity, 0.0, None)
         no_r4 = np.clip(ppm['NO'] * 1e-6 * rho_m * model.r4_no_activity * model._r4_surface_factor(), 0.0, None)
 
@@ -3771,8 +4202,10 @@ class AutoclaveExperiment:
         c_h2s_feed = feed.get('H2S', 0.0) * 1e-6 * rho_m
         c_no2_feed = feed.get('NO2', 0.0) * 1e-6 * rho_m
 
-        rate = {name: np.zeros_like(t_h) for name in self.REACTION_NAMES}
-        k = model.get_reaction_rates(moisture_ppm=feed.get('H2O', model.water_ppm))
+        rate = {name: np.zeros_like(t_h) for name in self.REACTION_NAMES if name not in ORGANIC_STOICH}
+        if model.organic_stoich is not None:
+            rate.update(_organic_rates(ppm, rho_m, model.oxygen_response))
+        k = model.get_reaction_rates(moisture_ppm=feed.get('H2O', 0.0))
 
         for i in range(len(t_h)):
             h2s, so2, no2 = C['H2S'][i], C['SO2'][i], C['NO2'][i]
@@ -3800,11 +4233,14 @@ class AutoclaveExperiment:
                 * model._o2_presence_gate(c_o2_feed, model.r2_o2_presence_ref_ppm,
                                           model.r2_o2_presence_hill_n) \
                 * model._r2_no2_excess_gate(c_h2s_feed, c_no2_feed)
-            r13_scale = k['f_phase'] * model._r13_rate_factor(no2)
+            select2, select13, select4, select12, select7 = model._film_selectivity(
+                ppm['NO'][i], ppm['O2'][i], ppm['H2S'][i], ppm['H2O'][i], ppm['SO2'][i])
+            r2_scale *= select2
+            r13_scale = k['f_phase'] * model._r13_rate_factor(no2) * select13
             r13_bimolecular_coefficient = k['k13_f'] * r13_scale \
                 * max(no2, model.r13_floor_kmol_m3) ** (model.r13_no2_order - 1.0)
-            r2_coefficient = model._r2_effective_coefficient(k['k2_f'] * r2_scale, no2, h2s)
-            r13_dilute = model._r13_dilute_factor(r13_bimolecular_coefficient, r2_coefficient)
+            r2_coefficient = model._r2_effective_coefficient(k['k2_f'] * r2_scale, no2, h2s, c_h2s_feed)
+            r13_dilute = model._r13_dilute_factor(r13_bimolecular_coefficient, r2_coefficient, ppm['NO2'][i])
             r13_scale *= r13_dilute
             r13_bimolecular_coefficient *= r13_dilute
             wetting = model._r3a_wetting_factor(
@@ -3813,6 +4249,17 @@ class AutoclaveExperiment:
                 ppm['SO2'][i], ppm['H2O'][i], c_h2so4_raw, wetting, wall_solid['AcidSiteActivity'][i],
                 wall_solid['FilmWater'][i])
             hno3 *= free_nitric
+            rate['Film NO2'][i], rate['Film H2S'][i], recycling = model._no2_film_exchange(
+                wall_solid['BoundNO2'][i], ppm['NO2'][i], ppm['H2S'][i], ppm['H2O'][i],
+                ppm['MeOH'][i] if 'MeOH' in ppm else 0.0)
+            access, extra_uptake = model._sulfide_film_partition(
+                ppm['NO2'][i], ppm['H2S'][i], ppm['H2O'][i], ppm['O2'][i])
+            rate['R27'][i], rate['R27B'][i] = model._salt_branches(
+                ppm['H2S'][i], ppm['H2O'][i], ppm['O2'][i], ppm['NO2'][i] * rho_m * 1e-6,
+                extra_uptake, rate['Film H2S'][i])
+            rate['Film H2S'][i] -= rate['R27B'][i]
+            encounter *= access
+            uptake += extra_uptake
             h2s_no2_encounter = model._bimolecular_encounter_factor(
                 (r2_coefficient + r13_bimolecular_coefficient) * (1.0 + transport))
             h2s_no2_encounter *= encounter * (1.0 + transport) * model._wet_no_inhibition(
@@ -3846,10 +4293,14 @@ class AutoclaveExperiment:
             rate['R4'][i] += model._r4_acid_film_rate_constant(cumulative_acid_ppm, ppm['SO2'][i]) \
                 * (no ** 2 * o2 - no2 ** 2 / k['Keq4'])
             rate['R4'][i] *= model._r4_mobility(ppm['NO'][i] * rho_m * 1e-6, no2, c_h2s_raw,
-                                                ppm['O2'][i] * rho_m * 1e-6, c_h2so4_raw, wetting) * oxidation
+                                                ppm['O2'][i] * rho_m * 1e-6, c_h2so4_raw, wetting) * oxidation * recycling
+            rate['R28'][i], product_mobility = model._partial_oxidation(
+                ppm['H2S'][i], ppm['SO2'][i], ppm['NO2'][i], ppm['O2'][i], ppm['H2O'][i])
+            rate['R4'][i] *= product_mobility * select4
             rate['R5'][i] = model._r5_rate_factor(no2) * (k['k5_f'] * no2**3 * h2o
                                                         - k['k5_r'] * hno3**2 * no_r5[i])
             rate['R7'][i] = model._r7_rate_factor(no) * k['k7_f'] * h2s * no * model._r7_water_activity(h2o)
+            rate['R7'][i] *= select7
             rate['R10'][i] = k.get('k10_f', 0.0) * nh3 * no * o2 - k.get('k10_r', 0.0) * n2o**4 * h2o**6
             r11_o2_boost = 1.0
             if model.r11_o2_ref_ppm > 0.0:
@@ -3861,12 +4312,13 @@ class AutoclaveExperiment:
             no2_r12 = model._r12_catalyst_factor(no2)
             rate['R12'][i] = r12_scale * model._r12_h2s_rate_factor(h2s) * (k.get('k12_f', 0.0) * h2s * o2 * no2_r12
                                            - k.get('k12_r', 0.0) * h2so4 * no2_r12)
-            rate['R12'][i] *= model._h2s_no2_temperature_factor()
+            rate['R12'][i] *= model._h2s_no2_temperature_factor() * select12
             rate['R13'][i] = h2s_no2_encounter * r13_scale * (k.get('k13_f', 0.0) * h2s * no2 ** model.r13_no2_order
                                               - k.get('k13_r', 0.0) * h2so4 * no ** model.r13_no2_order)
             rate['R13B'][i], rate['R19'][i], _ = model._film_reaction_rates(
                 rate['R13'][i], ppm['H2O'][i], ppm['NO2'][i] * rho_m * 1e-6, ppm['O2'][i], uptake,
                 ppm['H2S'][i], ppm['NO'][i])
+            rate['R19'][i] -= rate['R27'][i]
             r15_o2_inhib = 1.0
             if model.r15_o2_inhib_ref_ppm > 0.0:
                 if model.o2_lag_tau_hours > 0.0:
@@ -3924,7 +4376,8 @@ class AutoclaveExperiment:
                                                  C_O2_feed=c_o2_feed, C_O2_lagged=lagged_o2_i,
                                                  C_SO2=so2_raw, cum_o2_exposure=cum_o2_i,
                                                  C_NO=no_raw, C_O2_feed_lagged=lagged_o2_feed_i,
-                                                 C_H2S_feed=c_h2s_feed, transport=transport)
+                                                 C_H2S_feed=c_h2s_feed, transport=transport,
+                                                 oxide=wall_solid['Fe2O3'][i] if model.passivating else 0.0)
             rate['Wall O2 / Fe2O3'][i] = wall['r_wall_o2']
             rate['FeCO3 deposit'][i] = wall['r_feco3']
             rate['Wall HNO3 / Fe(NO3)2'][i] = wall['r_hno3_corrosion']
@@ -4002,14 +4455,16 @@ class AutoclaveExperiment:
         dt = np.diff(t_s, prepend=0.0)
         V_m3 = self.volume_ml * 1e-6
 
-        n_o2_lost = np.cumsum(rate['Wall O2 / Fe2O3'] * V_m3 * dt)
-        n_fe2o3 = n_o2_lost * (2.0 / 3.0)
-        n_no2_lost = np.cumsum(rate['Wall NO2 / Fe2O3'] * V_m3 * dt)
-        n_fe2o3 += n_no2_lost * (1.0 / 3.0)
+        if model.passivating:
+            n_fe2o3 = self.wall_solid['Fe2O3'] * V_m3
+        else:
+            n_o2_lost = np.cumsum(rate['Wall O2 / Fe2O3'] * V_m3 * dt)
+            n_no2_lost = np.cumsum(rate['Wall NO2 / Fe2O3'] * V_m3 * dt)
+            n_fe2o3 = n_o2_lost * (2.0 / 3.0) + n_no2_lost * (1.0 / 3.0)
         n_feco3 = np.cumsum(rate['FeCO3 deposit'] * V_m3 * dt)
         n_fe_no3_2 = self.wall_solid['FeNO32'] * V_m3
         n_fe_so4 = self.wall_solid['FeSO4'] * V_m3
-        n_fe_total = n_o2_lost * (4.0 / 3.0) + n_no2_lost * (2.0 / 3.0) + n_feco3 + n_fe_no3_2 + n_fe_so4
+        n_fe_total = 2.0 * n_fe2o3 + n_feco3 + n_fe_no3_2 + n_fe_so4
 
         fe2o3_mg = n_fe2o3 * self.M_FE2O3 * 1e6
         feco3_mg = n_feco3 * self.M_FECO3 * 1e6
@@ -4023,8 +4478,14 @@ class AutoclaveExperiment:
         depth_rate_m_s = d_fe_dt_kg_s / (area * self.RHO_FE_KG_M3) if area > 0 else np.zeros_like(t_h)
         corrosion_rate_mm_yr = np.clip(depth_rate_m_s * 3600.0 * 24.0 * 365.25 * 1000.0, 0.0, None)
 
-        total_acid_ppm = self.ppm['NO2'] + self.ppm['H2SO4'] + self.ppm['HNO3']
-        enhancement = model._acid_enhancement_from_ppm(total_acid_ppm)
+        if model.passivating and area > 0:
+            enhancement = model._oxide_enhancement(
+                self.ppm['H2SO4'] + self.ppm['HNO3'], self.ppm['NO2'], self.wall_solid['Fe2O3'])
+        elif model.passivating:
+            enhancement = np.zeros_like(t_h)
+        else:
+            total_acid_ppm = self.ppm['NO2'] + self.ppm['H2SO4'] + self.ppm['HNO3']
+            enhancement = model._acid_enhancement_from_ppm(total_acid_ppm)
 
         return pd.DataFrame({
             'time_hours': t_h,
@@ -4034,12 +4495,14 @@ class AutoclaveExperiment:
             'FeSO4_mg': fe_so4_mg,
             'Fe_lost_mg': fe_lost_mg,
             'FilmWater_umol': self.wall_solid['FilmWater'] * V_m3 * 1e9,
+            'BoundNO2_umol': self.wall_solid['BoundNO2'] * V_m3 * 1e9,
+            'NH4HSO4_umol': self.wall_solid['NH4HSO4'] * V_m3 * 1e9,
             'corrosion_rate_mm_yr': corrosion_rate_mm_yr,
             'acid_enhancement': enhancement,
         })
 
     def get_mass_balance_table(self):
-        """Per-phase N/S/H/O atom-balance closure check: fed in = outflow + gas-phase
+        """Per-phase impurity atom balance (excludes carrier CO2): fed in = outflow + gas-phase
         accumulation + wall-solid deposit, for every element.
         """
         if self.results is None:
@@ -4049,6 +4512,8 @@ class AutoclaveExperiment:
         t_h, t_s = self.t_h, self.t_h * 3600.0
         V_m3 = self.volume_ml * 1e-6
         elements = ('N', 'S', 'H', 'O')
+        if model.organic_stoich is not None:
+            elements += ('C',)
 
         atom_fractions = {e: np.zeros_like(t_h) for e in elements}
         for species in model.SPECIES:
@@ -4065,16 +4530,20 @@ class AutoclaveExperiment:
         n_feco3 = surf['FeCO3_mg'] / (self.M_FECO3 * 1e6)
         n_fe2o3 = surf['Fe2O3_mg'] / (self.M_FE2O3 * 1e6)
         retained_water = surf['FilmWater_umol'].to_numpy() * 1e-9
+        bound_no2 = surf['BoundNO2_umol'].to_numpy() * 1e-9
+        salt = surf['NH4HSO4_umol'].to_numpy() * 1e-9
         if model.wall_consume_h2o:
             # This optional mode binds one H2O per O2 consumed in the steel oxide.
             retained_water += np.cumsum(self._compute_reaction_rate_series()['Wall O2 / Fe2O3']
                                         * V_m3 * np.diff(t_s, prepend=t_s[0]))
         wall_kmol = {
-            'N': 2.0 * n_fe_no3_2.to_numpy(),
-            'S': 1.0 * n_fe_so4.to_numpy(),
-            'H': 2.0 * retained_water,
+            'C': np.zeros_like(t_h),
+            'N': 2.0 * n_fe_no3_2.to_numpy() + bound_no2 + salt,
+            'S': n_fe_so4.to_numpy() + salt,
+            'H': 2.0 * retained_water + 5.0 * salt,
             # Two carbonate oxygens come from carrier CO2, outside the impurity balance.
-            'O': (6.0 * n_fe_no3_2 + 4.0 * n_fe_so4 + n_feco3 + 3.0 * n_fe2o3).to_numpy() + retained_water,
+            'O': (6.0 * n_fe_no3_2 + 4.0 * n_fe_so4 + n_feco3 + 3.0 * n_fe2o3).to_numpy()
+                 + retained_water + 2.0 * bound_no2 + 4.0 * salt,
         }
 
         rows = []
@@ -4161,13 +4630,26 @@ class AutoclaveExperiment:
             total += ppm * phase['mass_flow_g_h'] / MW_CO2 * np.clip(self.t_h-start, 0, end-start)
         return total
 
+    def _rinse_no2_dose(self):
+        """Cumulative NO2 feed and its subzero-weighted part, both in micromoles."""
+        dose = np.zeros_like(self.t_h, dtype=float)
+        cold = np.zeros_like(dose)
+        for phase, model, (start, end) in zip(
+                self.exp.phases, self.exp._phase_models, self.phase_bounds, strict=True):
+            rate = phase['feed_ppm'].get('NO2', 0.) * phase['mass_flow_g_h'] / MW_CO2
+            added = rate * np.clip(self.t_h - start, 0., end - start)
+            dose += added
+            cold += added * np.clip((273.15 - model.T) / RINSE_COLD_SPAN_K, 0., 1.)
+        return dose, cold
+
     def get_autoclave_wash_table(self, wash_mass_g, *, recovery=False):
         """Estimate ion-chromatography-style SO4^2-/NO3-/NH4+ results for a fixed mass of
         water used to rinse the autoclave's OWN internals after the run, vs time
         (illustrative, screening-level; companion to ``get_wash_water_pH_table``,
         which instead models washing the CO2 OFF-GAS through an external bottle).
 
-        By default report cumulative positive formation equivalents. With
+        By default report cumulative positive formation equivalents including
+        a separate retained bisulfate inventory, assumed fully soluble. With
         recovery=True estimate recoverable ions for carbon steel. Gross
         turnover is not inventory; bound the estimates by fed N and S, and
         ammonium by both ammonia formation and retained acid equivalents.
@@ -4188,23 +4670,48 @@ class AutoclaveExperiment:
         so4_umol = cum_h2so4_kmol * 1e9
         no3_umol = cum_hno3_kmol * 1e9
         nh4_umol = cum_nh3_kmol * 1e9
+        salt = self.wall_solid.get('NH4HSO4', np.zeros_like(t_h)) * V_m3 * 1e9
 
         if recovery:
             if self.material != 'carbon_steel' or self.exp.model.wall_area_m2 <= 0:
                 raise ValueError('Empirical rinse recovery requires a carbon-steel coupon')
             nitrogen = self._fed_element_umol('N')
-            no3_umol = np.minimum(NITRATE_RECOVERY * no3_umol, nitrogen)
             sulfur = self._fed_element_umol('S')
+            # Reserve both elements for the retained 1:1 salt before estimating
+            # recovery of the separate, mobile acid and ammonia equivalents.
+            salt = np.minimum(salt, np.minimum(nitrogen, sulfur))
+            nitrogen = nitrogen - salt
+            sulfur = sulfur - salt
+            dose, cold = self._rinse_no2_dose()
+            cold_share = np.divide(cold, dose, out=np.zeros_like(dose), where=dose > 0)
+            # Dose estimates trace capture capacity, not an extra nitrate source.
+            iron_nitrate = 2.0 * self.wall_solid.get('FeNO32', np.zeros_like(t_h)) * V_m3 * 1e9
+            capture = (NITRATE_CAPTURE_PER_NO2 * dose + COLD_NITRATE_CAPTURE_GAIN * cold
+                       + IRON_NITRATE_RECOVERY * iron_nitrate)
+            no3_umol = np.minimum(np.minimum(no3_umol, capture), nitrogen)
             # Allocate co-recovered R13B products first. They are a subset
             # of gross formation, not extra sulfate or a second NH3 source.
             paired = self.wall_solid.get('CumPairedSO4', np.zeros_like(t_h)) * V_m3 * 1e9
             paired = np.minimum(paired, np.minimum(so4_umol, sulfur))
-            paired = np.minimum(paired, (7.0 / 8.0) * np.minimum(nh4_umol, nitrogen - no3_umol))
-            so4_umol = np.minimum(paired + SULFATE_RECOVERY * (so4_umol - paired), sulfur)
+            available = np.minimum(nh4_umol, nitrogen - no3_umol)
+            paired = np.minimum(paired, (7.0 / 8.0) * available)
+            # Assume unpaired ammonia stabilizes up to one sulfate per NH3.
+            # Oxidant loading displaces mobile sulfate less readily in cold films.
+            protected = np.minimum(so4_umol, paired + np.maximum(available - (8.0 / 7.0) * paired, 0.))
+            loading = dose * 1e-6 / (self.exp.model.wall_area_m2 * SULFATE_DISPLACEMENT_MOL_M2)
+            recovery_fraction = (SULFATE_RECOVERY * (1.0 - cold_share) / (1.0 + loading**2)
+                                 + COLD_SULFATE_RECOVERY * cold_share)
+            # Salt coverage displaces weakly held acid from the finite film.
+            if 'NH4HSO4' in self.wall_solid and self.exp.model.film_redox is not None:
+                capacity = self.exp.model.film_redox['no2_capacity_mol_m2'] * self.exp.model.wall_area_m2 * 1e6
+                recovery_fraction /= 1.0 + (salt / capacity)**2
+            so4_umol = np.minimum(protected + recovery_fraction * (so4_umol - protected), sulfur)
             acid_capacity = (8.0 / 7.0) * paired + AMMONIUM_ACID_FRACTION * (
                 2 * (so4_umol - paired) + no3_umol)
-            nh4_umol = np.minimum(nh4_umol, np.minimum(acid_capacity, nitrogen - no3_umol))
+            nh4_umol = np.minimum(available, acid_capacity)
 
+        so4_umol += salt
+        nh4_umol += salt
         so4_mg_l = so4_umol * M_SO4_2MINUS * 1e-3 / wash_l
         no3_mg_l = no3_umol * M_NO3_MINUS * 1e-3 / wash_l
         nh4_mg_l = nh4_umol * M_NH4_PLUS * 1e-3 / wash_l
@@ -4315,7 +4822,7 @@ class AutoclaveExperiment:
         ax.xaxis.set_major_locator(MaxNLocator(integer=True))
         ax.legend(lines, [l.get_label() for l in lines], loc='lower center',
                   bbox_to_anchor=(0.5, 1.14), ncol=5, frameon=True, fontsize=9)
-        _layout_model_plot(fig)
+        _layout_model_plot(fig, self.exp.model.model_label)
         plt.show()
         return fig, (ax, ax_r)
 
@@ -4335,7 +4842,7 @@ class AutoclaveExperiment:
         ax.set_ylabel('Concentration (ppm)')
         ax.set_xlim(0, t_h[-1])
         ax.legend(loc='upper left', ncol=5, frameon=True)
-        _layout_model_plot(fig)
+        _layout_model_plot(fig, self.exp.model.model_label)
         plt.show()
         return fig, ax
 
@@ -4364,7 +4871,7 @@ class AutoclaveExperiment:
                       f'(A = {area_cm2:.2f} cm$^2$, k$_{{wall,HNO_3}}$ = {k_wall:.1e} mol/(m$^2$ s ppm))')
         ax1.legend(loc='upper left', frameon=True)
         ax1.grid(True, alpha=0.3)
-        _layout_model_plot(fig)
+        _layout_model_plot(fig, self.exp.model.model_label)
         plt.show()
         return fig, ax1
 
@@ -4377,7 +4884,7 @@ class AutoclaveExperiment:
         self._shade_phases(ax, y_top=None)
         ax.grid(True, alpha=0.3)
         ax.set_title(f'Equivalent corrosion penetration rate\n{self._condition_string()}')
-        _layout_model_plot(fig)
+        _layout_model_plot(fig, self.exp.model.model_label)
         plt.show()
         return fig, ax
 
@@ -4398,7 +4905,7 @@ class AutoclaveExperiment:
         ax.set_title(f'Wash-water pH ({water_mass_g:g} g water, {wash_temp_C:g} \u00b0C, CO2 '
                      f'Henry\u2019s-law equilibrium + NH3/H2SO4/HNO3 fully retained)\n'
                      f'{self._condition_string()}')
-        _layout_model_plot(fig)
+        _layout_model_plot(fig, self.exp.model.model_label)
         plt.show()
         return fig, ax
 
@@ -4415,10 +4922,11 @@ class AutoclaveExperiment:
             raise ValueError('Interactive reaction rates currently require constant temperature and pressure.')
         if not np.isfinite(height) or height < 500:
             raise ValueError('Interactive plot height must be finite and at least 500 pixels.')
-        names = {name.lower(): name for name in self.REACTION_NAMES}
+        names = {name.lower(): name for name in self.REACTION_NAMES
+                 if self.exp.model.organic_stoich is not None or name not in ORGANIC_STOICH}
         selected = None if reaction is None else names.get(str(reaction).strip().lower())
         if reaction is not None and selected is None:
-            raise ValueError(f'Unknown reaction {reaction!r}. Choose from {list(self.REACTION_NAMES)}')
+            raise ValueError(f'Unknown reaction {reaction!r}. Choose from {list(names.values())}')
 
         model = self.exp.model
         coefficients = {name: dict(values) for name, values in self.REACTION_SPECIES.items()}
@@ -4427,6 +4935,7 @@ class AutoclaveExperiment:
         species = list(model.SPECIES)
         colors = {name: style[0] for name, style in self.PRODUCT_STYLE.items()}
         colors.update(self.REACTANT_STYLE)
+        colors.update(zip(ORGANIC_SPECIES, map(to_hex, plt.get_cmap('tab20').colors)))
         overview_species = {'H2O', 'H2S', 'SO2', 'NO2', 'O2', 'NO', 'H2SO4', 'HNO3', 'S8'}
         figure = go.Figure()
         for name in species:
@@ -4446,7 +4955,7 @@ class AutoclaveExperiment:
                 ))
 
         full_range = [float(self.t_h[0]), float(self.t_h[-1])]
-        version = dict(text=MODEL_LABEL, xref='paper', yref='paper', x=1, y=1,
+        version = dict(text=self.exp.model.model_label, xref='paper', yref='paper', x=1, y=1,
                        xanchor='right', yanchor='bottom', yshift=34, showarrow=False,
                        font=dict(size=13, color='#526673'))
         buttons = [dict(label='Full run', method='relayout',
