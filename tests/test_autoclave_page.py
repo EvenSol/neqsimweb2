@@ -26,27 +26,16 @@ class AutoclavePageTests(unittest.TestCase):
         self.assertNotIn('co2mm_autoclave', app.session_state)
         self.assertTrue(any('Run the simulation again' in w.value for w in app.warning))
 
-    def test_experimental_oxygen_label_follows_run_not_current_selection(self):
+    def test_web_runs_ignore_previous_profile_selections(self):
         page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"
-        app = AppTest.from_file(str(page), default_timeout=60).run()
-        app.checkbox(key='co2mm_oxygen_response').check().run()
-        model = kinetics.CO2ImpurityKineticsModel
-        def flash(reactor, temperature, pressure):
-            reactor.thermodynamic_backend = 'test flash'
-            return 20., 'liquid', dict.fromkeys(model.SPECIES, 1.)
-
-        with patch.object(model, '_calculate_srk_fugacities', flash):
-            next(b for b in app.button if 'Run simulation' in b.label).click().run()
-        self.assertFalse(app.exception or app.error, [e.value for e in app.error])
-        app.checkbox(key='co2mm_passivating').check().run()
-        self.assertFalse(any(w.key == 'co2mm_oxygen_response' for w in app.checkbox))
-        self.assertTrue(any('experimental O₂ response' in c.value for c in app.caption))
-        self.assertTrue(any('iron oxidation' in w.value for w in app.warning))
-
-    def test_passivation_follows_stored_run_and_is_unavailable_on_inert_material(self):
-        page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"
-        app = AppTest.from_file(str(page), default_timeout=60).run()
-        app.checkbox(key='co2mm_passivating').check().run()
+        app = AppTest.from_file(str(page), default_timeout=60)
+        app.session_state['co2mm_passivating'] = True
+        app.session_state['co2mm_oxygen_response'] = True
+        app.run()
+        self.assertFalse(any(w.key in ('co2mm_passivating', 'co2mm_oxygen_response') for w in app.checkbox))
+        history = next(panel for panel in app.expander if panel.label == 'Version History')
+        self.assertNotIn('passivating steel', history.markdown[0].value.lower())
+        self.assertNotIn('O₂ response', history.markdown[0].value)
         model = kinetics.CO2ImpurityKineticsModel
 
         def flash(reactor, temperature, pressure):
@@ -54,16 +43,32 @@ class AutoclavePageTests(unittest.TestCase):
             return 20., 'liquid', dict.fromkeys(model.SPECIES, 1.)
 
         with patch.object(model, '_calculate_srk_fugacities', flash):
-            next(b for b in app.button if 'Run simulation' in b.label).click().run()
-            self.assertFalse(app.exception or app.error)
-            self.assertIn('Fe2O3', app.session_state['co2mm_autoclave'].wall_solid)
-            next(s for s in app.selectbox if s.label == 'Material').select('inert').run()
-            self.assertFalse(any(w.key == 'co2mm_passivating' for w in app.checkbox))
-            self.assertTrue(any('passivating steel' in c.value for c in app.caption))
-            next(b for b in app.button if 'Run simulation' in b.label).click().run()
-            self.assertFalse(app.exception or app.error)
-            self.assertNotIn('Fe2O3', app.session_state['co2mm_autoclave'].wall_solid)
-            self.assertFalse(any('passivating steel' in c.value for c in app.caption))
+            for material in ('carbon_steel', 'inert'):
+                next(s for s in app.selectbox if s.label == 'Material').select(material).run()
+                next(b for b in app.button if 'Run simulation' in b.label).click().run()
+                self.assertFalse(app.exception or app.error)
+                reactor = app.session_state['co2mm_autoclave']
+                self.assertEqual(reactor.material, material)
+                self.assertFalse(reactor.exp.model.passivating)
+                self.assertFalse(reactor.exp.model.oxygen_response)
+
+    def test_previous_experimental_runs_are_not_displayed_as_reference_results(self):
+        page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"
+        app = AppTest.from_file(str(page), default_timeout=60).run()
+        model = kinetics.CO2ImpurityKineticsModel
+
+        def flash(reactor, temperature, pressure):
+            reactor.thermodynamic_backend = 'test flash'
+            return 20., 'liquid', dict.fromkeys(model.SPECIES, 1.)
+
+        with patch.object(model, '_calculate_srk_fugacities', flash):
+            for profile in (kinetics.PASSIVATING_PROFILE, kinetics.OXYGEN_PROFILE):
+                reactor = kinetics.AutoclaveExperiment(330., 50., 6.5, 5., 100., calibrated_profile=profile)
+                app.session_state['co2mm_autoclave'] = reactor.set_phases([(0., {})], 1.).run()
+                app.run()
+                self.assertFalse(app.exception or app.error)
+                self.assertNotIn('co2mm_autoclave', app.session_state)
+                self.assertTrue(any('Run the simulation again' in w.value for w in app.warning))
 
     def test_optional_components_start_hidden_and_only_selected_columns_are_added(self):
         page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"

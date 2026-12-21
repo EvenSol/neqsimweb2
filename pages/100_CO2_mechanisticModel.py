@@ -18,8 +18,7 @@ from theme import apply_theme
 
 _co2_kinetics = SimpleNamespace(**import_local_symbols(
     'pages.neqsim_co2_kinetics',
-    ('AutoclaveExperiment', 'MODEL_LABEL', 'MODEL_VERSION', 'ORGANIC_FEEDS',
-     'ORGANIC_SPECIES', 'PASSIVATING_PROFILE', 'OXYGEN_PROFILE'),
+    ('AutoclaveExperiment', 'MODEL_LABEL', 'MODEL_VERSION', 'ORGANIC_FEEDS', 'ORGANIC_SPECIES'),
     project_root=Path(__file__).resolve().parents[1],
 ))
 AutoclaveExperiment = _co2_kinetics.AutoclaveExperiment
@@ -79,11 +78,11 @@ with st.expander("Version History"):
     st.markdown(f"""
 | Date | Version | Modelling changes |
 | --- | --- | --- |
-| {MODEL_UPDATED} | {_co2_kinetics.MODEL_VERSION} | Updated experimental passivating steel: oxide limits direct NO₂ attack in dilute CO₂. Density, sulfide loading and hydration change NO recycling and the split between SO₂ and sulfate. Warm dense CO₂ promotes NO₂ reduction on lightly hydrated steel. |
-| 19 December 2026 | 2.8.0 | Updated experimental passivating steel: NO competes for cold, hydrated sites, limiting ammonia formation and direct NO₂ reduction on iron. Slow film exchange favours sulfide oxidation to SO₂ and NO. |
-| 19 December 2026 | 2.7.0 | Updated experimental O₂ response: limit NO reduction on cold steel, favour partial sulfide oxidation in oxygen-poor films, and revise competition by sulfide and glycol. Reference kinetics remain the default. |
-| 19 December 2026 | 2.6.0 | Added an experimental O₂ response for carbon steel: mixed sulfide and NO₂ activation in dilute CO₂ and slower redox chemistry on cold, unconditioned films. Reference kinetics remain the default. |
-| 19 December 2026 | 2.5.0 | Added optional passivating steel: accumulated oxide limits O₂ uptake, with saturating NO₂ promotion and separate strong-acid activation. Reference kinetics remain the default. |
+| {MODEL_UPDATED} | {_co2_kinetics.MODEL_VERSION} | Engine only: revised density and hydration effects on NO recycling and sulfur conversion. Web kinetics unchanged. |
+| 19 December 2026 | 2.8.0 | Engine only: revised competition for cold, hydrated surface sites. Web kinetics unchanged. |
+| 19 December 2026 | 2.7.0 | Engine only: revised cold-film chemistry and competition between sulfide and glycol. Web kinetics unchanged. |
+| 19 December 2026 | 2.6.0 | Engine only: added mixed sulfide and NO₂ activation in dilute CO₂. Web kinetics unchanged. |
+| 19 December 2026 | 2.5.0 | Engine only: added surface oxide accumulation. Web kinetics unchanged. |
 | 18 December 2026 | 2.4.0 | Added an apparent wet-steel route from H₂S, NO₂ and O₂ to SO₂, NO and water, with SO₂ competition for NO oxidation. |
 | 18 December 2026 | 2.3.0 | Added a retained ammonium bisulfate equivalent on carbon steel, competing for mobile and bound NO₂. Updated wet-film NO oxidation and recovery of unbound sulfate. |
 | 18 December 2026 | 2.2.1 | Replaced the dense-phase water threshold for NO recycling with gradual wet-film competition between H₂S conversion and oxidative NO₂ uptake on carbon steel. |
@@ -112,19 +111,6 @@ with geom_col2:
 with geom_col3:
     coupon_diameter_cm = st.number_input("Coupon diameter [cm]", min_value=0.0, value=2.5, step=0.5)
     coupon_thickness_mm = st.number_input("Coupon thickness [mm]", min_value=0.0, value=3.0, step=0.5)
-
-passivating = material == 'carbon_steel' and st.checkbox(
-    "Passivating steel (experimental)", key='co2mm_passivating',
-    help="Retained oxide limits O₂ attack and screens NO₂ reduction in dilute CO₂. "
-         "Empirical density and film effects change NO, H₂S and SO₂ conversion. This option can underpredict O₂ consumption.")
-profile = 'carbon_steel_wet_co2'
-if passivating:
-    profile = _co2_kinetics.PASSIVATING_PROFILE
-elif material == 'carbon_steel' and st.checkbox(
-        "O₂ response (experimental)", key='co2mm_oxygen_response',
-        help="Tests dilute CO₂ activation, cold-film sulfur and nitrogen reactions, and stronger glycol competition. "
-             "Compare with the default using the same schedule. Not combined with passivating steel."):
-    profile = _co2_kinetics.OXYGEN_PROFILE
 
 st.subheader("2️⃣ Feed schedule")
 st.caption("The vessel starts with pure CO₂ at the first row's pressure and temperature. "
@@ -308,7 +294,7 @@ if run_clicked:
                     temp_C=first['temp_C'],
                     pressure_bar=first['pressure_bar'],
                     material=material,
-                    calibrated_profile=profile,
+                    calibrated_profile='carbon_steel_wet_co2',
                     coupon_diameter_cm=coupon_diameter_cm,
                     coupon_thickness_mm=coupon_thickness_mm,
                 )
@@ -320,7 +306,11 @@ if run_clicked:
 
 autoclave = st.session_state.get('co2mm_autoclave')
 
-if autoclave is not None and not isinstance(autoclave, AutoclaveExperiment):
+if autoclave is not None and (
+    not isinstance(autoclave, AutoclaveExperiment)
+    or autoclave.exp.model.passivating
+    or autoclave.exp.model.oxygen_response
+):
     del st.session_state.co2mm_autoclave
     st.warning("The simulator was updated. Run the simulation again to refresh the results.")
 elif autoclave is None:
@@ -330,12 +320,6 @@ else:
     st.subheader("3️⃣ Results")
     result_model = autoclave.exp.model
     st.caption(f"Last simulation: {result_model.model_label} · {autoclave.material}")
-    if result_model.passivating:
-        st.warning("Experimental wall model: the oxide inventory is a screening hypothesis, not a "
-                   "measured film. Do not use these predictions alone to set impurity limits.")
-    if result_model.oxygen_response:
-        st.warning("Experimental O₂ response: additional gas-phase oxygen uptake can imply substantial "
-                   "iron oxidation. Neither metal loss nor impurity limits are validated by this fit.")
     if autoclave.exp.model.organic_stoich is not None:
         st.info("Experimental organic screening: apparent rates use bulk ppm, not organic fugacities. "
                 "Alcohol oxidation to NO and the organic products are hypotheses, not confirmed pathways. "
