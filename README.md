@@ -49,6 +49,10 @@ history and engine tests live in
 `requirements.txt` installs a tagged engine release. Publish the new engine
 tag before changing that pin, then restart Streamlit after upgrading.
 
+Select carbon monoxide (CO) or carbonyl sulfide (COS) under **Optional feed
+components** to track nonreacting tracers. Both are off by default. In a
+full-width spreadsheet paste, append CO and COS after the seven organic feeds.
+
 For local development, check out both repositories side by side. From the
 NeqSim Web root, install the editable engine **instead of** the tagged release:
 

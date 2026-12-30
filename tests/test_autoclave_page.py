@@ -25,7 +25,7 @@ class AutoclavePageTests(unittest.TestCase):
 
     def test_warm_deployment_refreshes_missing_exports_and_rejects_old_results(self):
         self.addCleanup(sys.modules.__setitem__, kinetics.__name__, kinetics)
-        for missing in ('ORGANIC_FEEDS', 'PASSIVATING_PROFILE', 'OXYGEN_PROFILE'):
+        for missing in ('ORGANIC_FEEDS', 'TRACER_FEEDS', 'OPTIONAL_FEEDS', 'PASSIVATING_PROFILE', 'OXYGEN_PROFILE'):
             with self.subTest(missing=missing):
                 stale = ModuleType(kinetics.__name__)
                 vars(stale).update(vars(kinetics))
@@ -119,6 +119,31 @@ class AutoclavePageTests(unittest.TestCase):
             self.assertFalse(app.exception or app.error)
             self.assertEqual(app.multiselect(key='co2mm_components').value, ['TEG'])
             self.assertEqual(app.dataframe[0].value['TEG (ppm)'].tolist(), [0., dose])
+
+    def test_tracer_columns_reach_outlet_and_can_be_removed_independently(self):
+        app = autoclave_app().run()
+        app.text_area(key='co2mm_paste_area').set_value(
+            '0\t30\t4\t50\t0\t0\t0\t0\t0\t0\tDose\t0\t0\t0\t0\t0\t0\t0\t12\t3')
+        app.button(key='co2mm_load_paste').click().run()
+        self.assertEqual(app.multiselect(key='co2mm_components').value, ['CO', 'COS'])
+        model = kinetics.CO2ImpurityKineticsModel
+
+        def flash(reactor, temperature, pressure):
+            reactor.thermodynamic_backend = 'test flash'
+            return 12., 'liquid', dict.fromkeys(model.SPECIES, 1.)
+
+        with patch.object(model, '_calculate_srk_fugacities', flash):
+            next(b for b in app.button if 'Run simulation' in b.label).click().run()
+        self.assertFalse(app.exception or app.error)
+        run = app.session_state['co2mm_autoclave']
+        self.assertAlmostEqual(run.ppm['CO'][-1], 12., places=5)
+        self.assertAlmostEqual(run.ppm['COS'][-1], 3., places=5)
+        self.assertTrue(any({'CO', 'COS'} <= set(table.value.columns) for table in app.dataframe))
+        app.multiselect(key='co2mm_components').unselect('CO').run()
+        self.assertNotIn('CO (ppm)', app.dataframe[0].value.columns)
+        app.multiselect(key='co2mm_components').select('CO').run()
+        self.assertEqual(app.dataframe[0].value['CO (ppm)'].tolist(), [0.])
+        self.assertEqual(app.dataframe[0].value['COS (ppm)'].tolist(), [3.])
 
     def test_organic_columns_follow_old_excel_label_and_reach_solver(self):
         app = autoclave_app().run()
