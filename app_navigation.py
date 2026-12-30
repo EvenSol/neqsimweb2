@@ -41,7 +41,7 @@ TITLE_OVERRIDES = {
     "pages/35_Process_Flowsheet_Studio.py": "Process Flowsheet Studio",
     "pages/80_Emission_Calculator.py": "Emission Calculator",
     "pages/81_TEG_Dehydration_Emissions.py": "TEG Dehydration Emissions",
-    "pages/100_CO2_autoclaveSimulator.py": "CO₂ Autoclave Exposure Simulator (AES)",
+    "pages/100_CO2_autoclaveSimulator.py": "Autoclave Simulator",
 }
 
 @dataclass(frozen=True)

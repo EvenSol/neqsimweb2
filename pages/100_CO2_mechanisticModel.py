@@ -1,4 +1,4 @@
-"""Redirect existing AES bookmarks, including on the first request after startup."""
+"""Redirect existing Autoclave Simulator bookmarks, including on the first request after startup."""
 
 import streamlit as st
 
