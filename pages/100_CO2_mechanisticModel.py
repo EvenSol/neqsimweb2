@@ -13,15 +13,16 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+import autoclave_simulator
 from process_chat.runtime_imports import import_local_symbols
 from theme import apply_theme
 
 _co2_kinetics = SimpleNamespace(**import_local_symbols(
-    'pages.neqsim_co2_kinetics',
+    'autoclave_simulator.kinetics',
     # Require both profile exports so older engines reload before we inspect saved results.
-    ('AutoclaveExperiment', 'MODEL_LABEL', 'MODEL_VERSION', 'ORGANIC_FEEDS',
+    ('AutoclaveExperiment', 'ORGANIC_FEEDS',
      'ORGANIC_SPECIES', 'PASSIVATING_PROFILE', 'OXYGEN_PROFILE'),
-    project_root=Path(__file__).resolve().parents[1],
+    project_root=Path(autoclave_simulator.__file__).resolve().parent,
 ))
 AutoclaveExperiment = _co2_kinetics.AutoclaveExperiment
 
@@ -41,7 +42,7 @@ ORGANIC_NAMES = {
 }
 MATERIALS = ('carbon_steel', 'magnetite', 'stainless_steel', 'inert')
 DEFAULT_FINAL_PHASE_HOURS = 100.0
-MODEL_UPDATED = '19 December 2026'
+MODEL_UPDATED = autoclave_simulator.MODEL_HISTORY[0][0]
 
 
 def _numeric_column_config(df: pd.DataFrame, fmt: str = "%.4g") -> dict:
@@ -53,7 +54,7 @@ def _numeric_column_config(df: pd.DataFrame, fmt: str = "%.4g") -> dict:
     }
 
 st.title("🧪 CO₂ Autoclave Exposure Simulator (AES)")
-st.markdown(f"**{_co2_kinetics.MODEL_LABEL}** · Last updated: **{MODEL_UPDATED}**")
+st.markdown(f"**{autoclave_simulator.MODEL_LABEL}** · Last updated: **{MODEL_UPDATED}**")
 st.markdown("""
 Mechanistic CSTR simulator for trace-impurity reaction chemistry and wall corrosion
 in CO2 streams, built on NeqSim thermodynamics (SRK EoS). Define the reactor/coupon
@@ -77,26 +78,11 @@ Each chart shows the model version in the upper-right corner.
 """)
 
 with st.expander("Version History"):
-    st.markdown(f"""
-| Date | Version | Modelling changes |
-| --- | --- | --- |
-| {MODEL_UPDATED} | {_co2_kinetics.MODEL_VERSION} | Engine only: revised density and hydration effects on NO recycling and sulfur conversion. Web kinetics unchanged. |
-| 19 December 2026 | 2.8.0 | Engine only: revised competition for cold, hydrated surface sites. Web kinetics unchanged. |
-| 19 December 2026 | 2.7.0 | Engine only: revised cold-film chemistry and competition between sulfide and glycol. Web kinetics unchanged. |
-| 19 December 2026 | 2.6.0 | Engine only: added mixed sulfide and NO₂ activation in dilute CO₂. Web kinetics unchanged. |
-| 19 December 2026 | 2.5.0 | Engine only: added surface oxide accumulation. Web kinetics unchanged. |
-| 18 December 2026 | 2.4.0 | Added an apparent wet-steel route from H₂S, NO₂ and O₂ to SO₂, NO and water, with SO₂ competition for NO oxidation. |
-| 18 December 2026 | 2.3.0 | Added a retained ammonium bisulfate equivalent on carbon steel, competing for mobile and bound NO₂. Updated wet-film NO oxidation and recovery of unbound sulfate. |
-| 18 December 2026 | 2.2.1 | Replaced the dense-phase water threshold for NO recycling with gradual wet-film competition between H₂S conversion and oxidative NO₂ uptake on carbon steel. |
-| 18 December 2026 | 2.2.0 | Added finite NO₂ storage, sulfide reduction of bound NO₂ and competition for NO oxidation sites. Included optional H₂S analyser delay and disconnected feed setpoints during closed holds. |
-| 18 December 2026 | 2.1.1 | Added competing NO-forming oxidation of methanol and glycol. Updated carbon-steel rinse recovery for oxidant exposure, cold films and salt retention. |
-| 18 December 2026 | 2.1.0 | Added optional organic feeds, apparent NO₂ reactions and an impurity carbon balance for autoclave runs. |
-| 18 December 2026 | 2.0.1 | Changed the default final phase duration to {DEFAULT_FINAL_PHASE_HOURS:g} hours. The duration remains editable. |
-| 17 December 2026 | 2.0.0 | Updated carbon-steel oxygen uptake, nitrogen and sulfur reactions, and water retention in surface films. Added optional analyser response and rinse-ion recovery estimates. |
-| 16 October 2026 | 1.2.0 | Set the reactive coupon area to zero for inert and stainless-steel selections. |
-| 15 September 2026 | 1.1.0 | Integrated the reaction model with phase-by-phase mass balances, corrosion rates and wash-water chemistry. |
-| 4 September 2026 | 1.0.0 | Introduced the stirred-tank simulator with configurable reactor geometry and time-dependent impurity feeds. |
-""")
+    rows = "\n".join(
+        f"| {date} | {version} | {changes} |"
+        for date, version, changes in autoclave_simulator.MODEL_HISTORY
+    )
+    st.markdown("| Date | Version | Modelling changes |\n| --- | --- | --- |\n" + rows)
 
 st.divider()
 
