@@ -63,7 +63,7 @@ def persist_experimental_mode():
 
 
 def render_navigation():
-    """Register the app routes and sidebar, including on a direct AES cold start."""
+    """Register the app routes and sidebar, including on a direct Autoclave Simulator cold start."""
     experimental_pages = [create_page(spec) for spec in experimental_page_specs()]
     if EXPERIMENTAL_MODE_KEY not in st.session_state:
         st.session_state[EXPERIMENTAL_MODE_KEY] = is_experimental_url(
@@ -80,7 +80,7 @@ def render_navigation():
         from app_navigation import LEGACY_AUTOCLAVE_PAGE
 
         stable_pages.append(
-            st.Page(LEGACY_AUTOCLAVE_PAGE, title="Autoclave simulator", visibility="hidden")
+            st.Page(LEGACY_AUTOCLAVE_PAGE, title="Autoclave Simulator", visibility="hidden")
         )
     navigation_pages = {
         "": [st.Page("home.py", title="Home", icon="🏠", default=True)],

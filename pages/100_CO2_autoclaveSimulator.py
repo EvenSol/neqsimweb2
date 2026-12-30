@@ -1,5 +1,5 @@
 """
-CO₂ Autoclave Exposure Simulator (AES) — Streamlit Page
+Autoclave Simulator — Streamlit Page
 """
 
 import math
@@ -31,7 +31,7 @@ _co2_kinetics = SimpleNamespace(**import_local_symbols(
 AutoclaveExperiment = _co2_kinetics.AutoclaveExperiment
 
 st.set_page_config(
-    page_title="CO₂ Autoclave Exposure Simulator (AES)",
+    page_title="Autoclave Simulator",
     page_icon='images/neqsimlogocircleflat.png',
     layout="wide",
 )
@@ -57,7 +57,7 @@ def _numeric_column_config(df: pd.DataFrame, fmt: str = "%.4g") -> dict:
         for col, dtype in df.dtypes.items() if pd.api.types.is_float_dtype(dtype)
     }
 
-st.title("🧪 CO₂ Autoclave Exposure Simulator (AES)")
+st.title("🧪 Autoclave Simulator")
 st.markdown(f"**{autoclave_simulator.MODEL_LABEL}** · Last updated: **{MODEL_UPDATED}**")
 st.markdown("""
 CSTR simulator for trace-impurity reaction chemistry and wall corrosion

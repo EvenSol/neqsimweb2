@@ -20,7 +20,7 @@ class AutoclavePageTests(unittest.TestCase):
         app = autoclave_app("pages/100_CO2_mechanisticModel.py").run()
         self.assertFalse(app.exception or app.error)
         self.assertFalse(app.session_state["experimental_mode"])
-        self.assertIn("CO₂ Autoclave Exposure Simulator (AES)", app.title[0].value)
+        self.assertEqual(app.title[0].value, "🧪 Autoclave Simulator")
         self.assertFalse(any("mechanistic" in text.value.lower() for text in app.markdown))
 
     def test_warm_deployment_refreshes_missing_exports_and_rejects_old_results(self):
