@@ -41,7 +41,9 @@ PYTHONPATH=. python tests/test_java_runtime.py -v
 
 ## Autoclave simulator
 
-This repository owns the Streamlit page. The engine, model version, release
+This repository owns the [CO₂ Autoclave Exposure Simulator (AES)](https://neqsim.streamlit.app/CO2_autoclaveSimulator)
+page. Existing bookmarks redirect to this address. Streamlit 1.55 or newer
+keeps the legacy route out of the sidebar. The engine, model version, release
 history and engine tests live in
 [AutoclaveSimulator](https://github.com/equinor/AutoclaveSimulator).
 `requirements.txt` installs a tagged engine release. Publish the new engine
@@ -70,7 +72,7 @@ The app starts in **normal mode**, with these stable tools in the sidebar:
 - LNGageing
 - Property Generator
 - Helium
-- CO₂ Autoclave Exposure Simulator (AES)
+- [CO₂ Autoclave Exposure Simulator (AES)](https://neqsim.streamlit.app/CO2_autoclaveSimulator)
 
 Direct links to these tools open in normal mode without enabling Experimental
 mode. The NeqSim Studio card is hidden from the front page in normal mode.

@@ -62,43 +62,53 @@ def persist_experimental_mode():
     )
 
 
-# Build page metadata before navigation so direct links can opt a new session in.
-experimental_pages = [create_page(spec) for spec in experimental_page_specs()]
-if EXPERIMENTAL_MODE_KEY not in st.session_state:
-    st.session_state[EXPERIMENTAL_MODE_KEY] = is_experimental_url(
-        st.context.url, (page.url_path for page in experimental_pages)
-    )
-if EXPERIMENTAL_MODE_WIDGET_KEY not in st.session_state:
-    st.session_state[EXPERIMENTAL_MODE_WIDGET_KEY] = st.session_state[
-        EXPERIMENTAL_MODE_KEY
-    ]
+def render_navigation():
+    """Register the app routes and sidebar, including on a direct AES cold start."""
+    experimental_pages = [create_page(spec) for spec in experimental_page_specs()]
+    if EXPERIMENTAL_MODE_KEY not in st.session_state:
+        st.session_state[EXPERIMENTAL_MODE_KEY] = is_experimental_url(
+            st.context.url, (page.url_path for page in experimental_pages)
+        )
+    if EXPERIMENTAL_MODE_WIDGET_KEY not in st.session_state:
+        st.session_state[EXPERIMENTAL_MODE_WIDGET_KEY] = st.session_state[
+            EXPERIMENTAL_MODE_KEY
+        ]
 
-experimental_mode = bool(st.session_state.get(EXPERIMENTAL_MODE_KEY, False))
-navigation_pages = {
-    "": [st.Page("home.py", title="Home", icon="🏠", default=True)],
-    "Stable tools": [create_page(spec) for spec in stable_page_specs()],
-}
-if experimental_mode:
-    navigation_pages["Experimental"] = experimental_pages
+    experimental_mode = bool(st.session_state.get(EXPERIMENTAL_MODE_KEY, False))
+    stable_pages = [create_page(spec) for spec in stable_page_specs()]
+    if any(page.url_path == "CO2_autoclaveSimulator" for page in stable_pages):
+        from app_navigation import LEGACY_AUTOCLAVE_PAGE
 
-selected_page = st.navigation(navigation_pages)
-
-# Streamlit renders the navigation menu at the top of the sidebar. Creating the
-# mode control afterwards keeps it directly below the menu on every page.
-with st.sidebar:
-    st.divider()
-    st.toggle(
-        "Experimental mode",
-        key=EXPERIMENTAL_MODE_WIDGET_KEY,
-        on_change=persist_experimental_mode,
-        help=(
-            "Show developing tools. Experimental models and interfaces may "
-            "change and require additional validation."
-        ),
-    )
+        stable_pages.append(
+            st.Page(LEGACY_AUTOCLAVE_PAGE, title="Autoclave simulator", visibility="hidden")
+        )
+    navigation_pages = {
+        "": [st.Page("home.py", title="Home", icon="🏠", default=True)],
+        "Stable tools": stable_pages,
+    }
     if experimental_mode:
-        st.caption("Experimental tools are enabled for this session.")
+        navigation_pages["Experimental"] = experimental_pages
 
-# Classic pages offering optional AI interpretation call this shared function.
-st.make_request = make_request
-selected_page.run()
+    selected_page = st.navigation(navigation_pages)
+
+    # Create the mode control after navigation so it stays below the menu.
+    with st.sidebar:
+        st.divider()
+        st.toggle(
+            "Experimental mode",
+            key=EXPERIMENTAL_MODE_WIDGET_KEY,
+            on_change=persist_experimental_mode,
+            help=(
+                "Show developing tools. Experimental models and interfaces may "
+                "change and require additional validation."
+            ),
+        )
+        if experimental_mode:
+            st.caption("Experimental tools are enabled for this session.")
+
+    st.make_request = make_request
+    return selected_page
+
+
+if __name__ == "__main__":
+    render_navigation().run()
