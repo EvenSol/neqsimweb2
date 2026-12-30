@@ -7,7 +7,7 @@ from unittest.mock import patch
 import numpy as np
 from streamlit.testing.v1 import AppTest
 
-from pages import neqsim_co2_kinetics as kinetics
+from autoclave_simulator import MODEL_HISTORY, kinetics
 
 
 class AutoclavePageTests(unittest.TestCase):
@@ -154,6 +154,7 @@ class AutoclavePageTests(unittest.TestCase):
         header = next(block.value for block in app.main.markdown if kinetics.MODEL_LABEL in block.value)
         history = next(panel for panel in app.expander if panel.label == 'Version History')
         rows = [line.split('|') for line in history.markdown[0].value.splitlines()[2:]]
+        self.assertEqual(tuple(tuple(cell.strip() for cell in row[1:-1]) for row in rows), MODEL_HISTORY)
         self.assertIn(f"Last updated: **{rows[0][1].strip()}**", header)
         self.assertEqual(rows[0][2].strip(), kinetics.MODEL_VERSION)
         versions = []

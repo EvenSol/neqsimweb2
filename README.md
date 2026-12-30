@@ -39,6 +39,22 @@ To check Java discovery, a native TP flash, and process save/load locally:
 PYTHONPATH=. python tests/test_java_runtime.py -v
 ```
 
+## Autoclave simulator
+
+This repository owns the Streamlit page. The engine, model version, release
+history and engine tests live in
+[AutoclaveSimulator](https://github.com/equinor/AutoclaveSimulator).
+`requirements.txt` installs a tagged engine release. Publish the new engine
+tag before changing that pin, then restart Streamlit after upgrading.
+
+For local development, check out both repositories side by side. From the
+NeqSim Web root, install the editable engine **instead of** the tagged release:
+
+```powershell
+python -m pip install -r requirements-base.txt -e ..\AutoclaveSimulator
+python -m unittest discover -s tests -p "test_autoclave_page.py"
+```
+
 ## Stable and experimental modes
 
 The app starts in **normal mode**, with these stable tools in the sidebar:
