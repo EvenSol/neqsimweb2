@@ -10,6 +10,7 @@ from experimental_links import is_experimental_url
 
 APP_ROOT = Path(__file__).resolve().parent
 PAGES_DIRECTORY = APP_ROOT / "pages"
+LEGACY_AUTOCLAVE_PAGE = "pages/100_CO2_mechanisticModel.py"
 
 # This order is intentional: normal mode should present only the requested
 # stable tools, independent of the numeric ordering of files in pages/.
@@ -25,7 +26,7 @@ STABLE_PAGE_PATHS = (
     "pages/40_LNGageing.py",
     "pages/50_Property Generator.py",
     "pages/70_Helium.py",
-    "pages/100_CO2_mechanisticModel.py",
+    "pages/100_CO2_autoclaveSimulator.py",
 )
 
 TITLE_OVERRIDES = {
@@ -40,7 +41,7 @@ TITLE_OVERRIDES = {
     "pages/35_Process_Flowsheet_Studio.py": "Process Flowsheet Studio",
     "pages/80_Emission_Calculator.py": "Emission Calculator",
     "pages/81_TEG_Dehydration_Emissions.py": "TEG Dehydration Emissions",
-    "pages/100_CO2_mechanisticModel.py": "CO₂ Autoclave Exposure Simulator (AES)",
+    "pages/100_CO2_autoclaveSimulator.py": "CO₂ Autoclave Exposure Simulator (AES)",
 }
 
 @dataclass(frozen=True)
@@ -70,13 +71,13 @@ def page_title(page_path: str) -> str:
 
 
 def discover_page_paths() -> tuple[str, ...]:
-    """Discover every Python page in deterministic menu order."""
+    """Discover menu pages in deterministic order, excluding redirect scripts."""
     return tuple(
         sorted(
             (
                 path.relative_to(APP_ROOT).as_posix()
                 for path in PAGES_DIRECTORY.glob("*.py")
-                if path.is_file()
+                if path.is_file() and path != APP_ROOT / LEGACY_AUTOCLAVE_PAGE
             ),
             key=_page_sort_key,
         )

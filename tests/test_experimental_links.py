@@ -20,6 +20,7 @@ class ExperimentalLinkTest(unittest.TestCase):
         for url in (
             None, "", "https://neqsim.streamlit.app/",
             "https://neqsim.streamlit.app/TP_flash",
+            "https://neqsim.streamlit.app/CO2_autoclaveSimulator",
             "https://neqsim.streamlit.app/CO2_mechanisticModel",
             "https://neqsim.streamlit.app/unknown",
             "https://neqsim.streamlit.app/?page=Process_Chat",

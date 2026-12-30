@@ -10,9 +10,20 @@ from streamlit.testing.v1 import AppTest
 from autoclave_simulator import MODEL_HISTORY, kinetics
 
 
+def autoclave_app(page="pages/100_CO2_autoclaveSimulator.py"):
+    entrypoint = Path(__file__).resolve().parents[1] / "welcome.py"
+    return AppTest.from_file(str(entrypoint), default_timeout=60).run().switch_page(page)
+
+
 class AutoclavePageTests(unittest.TestCase):
+    def test_legacy_bookmark_opens_the_stable_simulator(self):
+        app = autoclave_app("pages/100_CO2_mechanisticModel.py").run()
+        self.assertFalse(app.exception or app.error)
+        self.assertFalse(app.session_state["experimental_mode"])
+        self.assertIn("CO₂ Autoclave Exposure Simulator (AES)", app.title[0].value)
+        self.assertFalse(any("mechanistic" in text.value.lower() for text in app.markdown))
+
     def test_warm_deployment_refreshes_missing_exports_and_rejects_old_results(self):
-        page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"
         self.addCleanup(sys.modules.__setitem__, kinetics.__name__, kinetics)
         for missing in ('ORGANIC_FEEDS', 'PASSIVATING_PROFILE', 'OXYGEN_PROFILE'):
             with self.subTest(missing=missing):
@@ -24,7 +35,7 @@ class AutoclavePageTests(unittest.TestCase):
                 model = SimpleNamespace()
                 if missing == 'OXYGEN_PROFILE':
                     model.passivating = False
-                app = AppTest.from_file(str(page), default_timeout=60)
+                app = autoclave_app()
                 app.session_state['co2mm_autoclave'] = stale.AutoclaveExperiment(exp=SimpleNamespace(model=model))
                 app.run()
                 self.assertFalse(app.exception or app.error)
@@ -33,8 +44,7 @@ class AutoclavePageTests(unittest.TestCase):
                 self.assertTrue(any('Run the simulation again' in w.value for w in app.warning))
 
     def test_web_runs_ignore_previous_profile_selections(self):
-        page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"
-        app = AppTest.from_file(str(page), default_timeout=60)
+        app = autoclave_app()
         app.session_state['co2mm_passivating'] = True
         app.session_state['co2mm_oxygen_response'] = True
         app.run()
@@ -59,8 +69,7 @@ class AutoclavePageTests(unittest.TestCase):
                 self.assertFalse(reactor.exp.model.oxygen_response)
 
     def test_previous_experimental_runs_are_not_displayed_as_reference_results(self):
-        page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"
-        app = AppTest.from_file(str(page), default_timeout=60).run()
+        app = autoclave_app().run()
         model = kinetics.CO2ImpurityKineticsModel
 
         def flash(reactor, temperature, pressure):
@@ -77,8 +86,7 @@ class AutoclavePageTests(unittest.TestCase):
                 self.assertTrue(any('Run the simulation again' in w.value for w in app.warning))
 
     def test_optional_components_start_hidden_and_only_selected_columns_are_added(self):
-        page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"
-        app = AppTest.from_file(str(page), default_timeout=60).run()
+        app = autoclave_app().run()
         picker = app.multiselect(key='co2mm_components')
         self.assertEqual(picker.value, [])
         base = list(app.dataframe[0].value.columns)
@@ -102,8 +110,7 @@ class AutoclavePageTests(unittest.TestCase):
         self.assertFalse(app.exception or app.error)
 
     def test_repeated_full_width_paste_keeps_the_original_component_order(self):
-        page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"
-        app = AppTest.from_file(str(page), default_timeout=60).run()
+        app = autoclave_app().run()
         for dose in (7., 9.):
             app.text_area(key='co2mm_paste_area').set_value(
                 '0\t30\t4\t50\t10\t0\t0\t4\t0\t0\tBase\t0\n'
@@ -114,8 +121,7 @@ class AutoclavePageTests(unittest.TestCase):
             self.assertEqual(app.dataframe[0].value['TEG (ppm)'].tolist(), [0., dose])
 
     def test_organic_columns_follow_old_excel_label_and_reach_solver(self):
-        page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"
-        app = AppTest.from_file(str(page), default_timeout=60).run()
+        app = autoclave_app().run()
         app.text_area(key='co2mm_paste_area').set_value(
             '0\t30\t4\t50\t10\t0\t0\t4\t0\t0\tBase\n'
             '2\t30\t4\t50\t10\t0\t0\t4\t0\t0\tDose\t5')
@@ -149,8 +155,7 @@ class AutoclavePageTests(unittest.TestCase):
         self.assertEqual([f['NO2'] for _, f in reactor.phases], [4., 4.])
 
     def test_default_coupon_and_edited_final_duration_reach_the_reactor(self):
-        page = Path(__file__).resolve().parents[1] / "pages" / "100_CO2_mechanisticModel.py"
-        app = AppTest.from_file(str(page), default_timeout=60).run()
+        app = autoclave_app().run()
         header = next(block.value for block in app.main.markdown if kinetics.MODEL_LABEL in block.value)
         history = next(panel for panel in app.expander if panel.label == 'Version History')
         rows = [line.split('|') for line in history.markdown[0].value.splitlines()[2:]]
