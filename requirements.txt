@@ -1,2 +1,2 @@
 -r requirements-base.txt
-autoclave-simulator @ git+https://github.com/equinor/AutoclaveSimulator.git@dc251cceb8fb9f0320f8e9acaf6358c1994caa38
+autoclave-simulator @ git+https://github.com/equinor/AutoclaveSimulator.git@v2.10.0
