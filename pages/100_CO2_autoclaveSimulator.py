@@ -25,7 +25,7 @@ _co2_kinetics = SimpleNamespace(**import_local_symbols(
     'autoclave_simulator.kinetics',
     # Require both profile exports so older engines reload before we inspect saved results.
     ('AutoclaveExperiment', 'ORGANIC_FEEDS',
-     'ORGANIC_SPECIES', 'PASSIVATING_PROFILE', 'OXYGEN_PROFILE'),
+     'ORGANIC_SPECIES', 'OPTIONAL_FEEDS', 'TRACER_FEEDS', 'PASSIVATING_PROFILE', 'OXYGEN_PROFILE'),
     project_root=Path(autoclave_simulator.__file__).resolve().parent,
 ))
 AutoclaveExperiment = _co2_kinetics.AutoclaveExperiment
@@ -38,11 +38,11 @@ st.set_page_config(
 apply_theme()
 
 FEED_SPECIES = ('H2O', 'H2S', 'SO2', 'NO2', 'O2', 'NO')
-ORGANIC_FEEDS = _co2_kinetics.ORGANIC_FEEDS
-ORGANIC_NAMES = {
+OPTIONAL_FEEDS = _co2_kinetics.OPTIONAL_FEEDS
+COMPONENT_NAMES = {
     'MeOH': 'Methanol', 'TEG': 'Triethylene glycol', 'CH3CHO': 'Acetaldehyde',
     'C4H6O': 'Crotonaldehyde', 'HCOOH': 'Formic acid', 'HCHO': 'Formaldehyde',
-    'CH3COOH': 'Acetic acid',
+    'CH3COOH': 'Acetic acid', 'CO': 'Carbon monoxide', 'COS': 'Carbonyl sulfide',
 }
 MATERIALS = ('carbon_steel', 'magnetite', 'stainless_steel', 'inert')
 DEFAULT_FINAL_PHASE_HOURS = 100.0
@@ -70,7 +70,8 @@ reaction-rate rankings, corrosion rates and wash-water chemistry.
 with st.expander("ℹ️ About this model"):
     st.markdown("""
 The reactor is modeled as a CSTR fed with CO2 plus trace impurities
-(H2S, SO2, NO2, NO, O2, H2O) and optional trace organics. Each row of the **feed schedule** below defines a new
+(H2S, SO2, NO2, NO, O2, H2O), optional organics and nonreacting CO and COS tracers.
+Each row of the **feed schedule** below defines a new
 phase that starts at the given time and runs until the next row's start time (the
 last phase runs for **Final phase duration**). Whenever pressure/temperature change
 between phases, the SRK flash is re-evaluated, updating molar density, fugacity
@@ -112,22 +113,23 @@ if 'co2mm_imported_components' in st.session_state:
     st.session_state.co2mm_components = st.session_state.pop('co2mm_imported_components')
 
 selected_components = st.multiselect(
-    "Optional feed components", ORGANIC_FEEDS, key='co2mm_components',
-    format_func=lambda sp: f"{ORGANIC_NAMES[sp]} ({sp})",
+    "Optional feed components", OPTIONAL_FEEDS, key='co2mm_components',
+    format_func=lambda sp: f"{COMPONENT_NAMES[sp]} ({sp})",
     placeholder="Add a component, e.g. methanol",
-    help="Selected components appear after Label. Removing a component clears its feed values.",
+    help="Selected components appear after Label. Removing a component clears its feed values. "
+         "CO and COS are transported without reaction.",
 )
-active_organics = tuple(sp for sp in ORGANIC_FEEDS if sp in selected_components)
+active_optional = tuple(sp for sp in OPTIONAL_FEEDS if sp in selected_components)
 BASE_COLUMNS = (
     ['Start (h)', 'Pressure (bar)', 'Temperature (C)', 'Mass flow (g/h)']
     + [f'{sp} (ppm)' for sp in FEED_SPECIES] + ['Label']
 )
-FEED_COLUMNS = BASE_COLUMNS + [f'{sp} (ppm)' for sp in active_organics]
+FEED_COLUMNS = BASE_COLUMNS + [f'{sp} (ppm)' for sp in active_optional]
 
 DEFAULT_FEED = {
     'Start (h)': 0.0, 'Pressure (bar)': 15.0, 'Temperature (C)': -29.0, 'Mass flow (g/h)': 50.0,
     **{f'{sp} (ppm)': 0.0 for sp in FEED_SPECIES}, 'Label': '',
-    **{f'{sp} (ppm)': 0.0 for sp in active_organics},
+    **{f'{sp} (ppm)': 0.0 for sp in active_optional},
 }
 
 if 'co2mm_feed_df' not in st.session_state:
@@ -144,7 +146,7 @@ final_duration = st.number_input(
 
 with st.expander("📋 Paste from Excel (replaces the whole table)"):
     st.caption("Paste in table order: " + ", ".join(FEED_COLUMNS) + ". Header rows are skipped.")
-    st.caption("For wider ranges, use the standard order after Label: " + ", ".join(ORGANIC_FEEDS)
+    st.caption("For wider ranges, use the standard order after Label: " + ", ".join(OPTIONAL_FEEDS)
                + ". Nonzero doses add their components to the table.")
     pasted_text = st.text_area("Pasted range", key='co2mm_paste_area', height=120,
                                 placeholder="0\t15\t-29\t50\t25\t0.5\t2\t1\t8\t0\tExample")
@@ -178,7 +180,7 @@ with st.expander("📋 Paste from Excel (replaces the whole table)"):
         # Use one layout for the whole paste, even if some rows omit trailing cells.
         paste_columns = FEED_COLUMNS
         if any(len(cells) > len(FEED_COLUMNS) for _, _, cells in data_rows):
-            paste_columns = BASE_COLUMNS + [f'{sp} (ppm)' for sp in ORGANIC_FEEDS]
+            paste_columns = BASE_COLUMNS + [f'{sp} (ppm)' for sp in OPTIONAL_FEEDS]
         parsed_rows = []
         for line_number, row, cells in data_rows:
             if len(cells) > len(paste_columns):
@@ -201,8 +203,8 @@ with st.expander("📋 Paste from Excel (replaces the whole table)"):
         if parsed_rows:
             imported = pd.DataFrame(parsed_rows)
             if paste_columns != FEED_COLUMNS:
-                enabled = [sp for sp in ORGANIC_FEEDS
-                           if sp in active_organics or imported[f'{sp} (ppm)'].gt(0).any()]
+                enabled = [sp for sp in OPTIONAL_FEEDS
+                           if sp in active_optional or imported[f'{sp} (ppm)'].gt(0).any()]
                 st.session_state.co2mm_imported_components = enabled
                 imported = imported[BASE_COLUMNS + [f'{sp} (ppm)' for sp in enabled]]
             st.session_state.co2mm_feed_df = imported
@@ -224,7 +226,7 @@ column_config = {
                                                       default=DEFAULT_FEED['Mass flow (g/h)']),
     'Label': st.column_config.TextColumn('Label', default=''),
 }
-for sp in FEED_SPECIES + active_organics:
+for sp in FEED_SPECIES + active_optional:
     column_config[f'{sp} (ppm)'] = st.column_config.NumberColumn(f'{sp} (ppm)', min_value=0.0,
                                                                   format="%.3f", default=0.0)
 
@@ -259,7 +261,7 @@ def _build_phases(df: pd.DataFrame):
     rows = rows[rows['Pressure (bar)'] > 0].sort_values('Start (h)')
     phases = []
     for _, row in rows.iterrows():
-        feed = {sp: float(row[f'{sp} (ppm)']) for sp in FEED_SPECIES + active_organics}
+        feed = {sp: float(row[f'{sp} (ppm)']) for sp in FEED_SPECIES + active_optional}
         phases.append((float(row['Start (h)']), {
             'pressure_bar': float(row['Pressure (bar)']),
             'temp_C': float(row['Temperature (C)']),
@@ -369,12 +371,17 @@ else:
         st.pyplot(fig)
         fig, _ = autoclave.build_plot('reaction products')
         st.pyplot(fig)
-        organic = [s for s in _co2_kinetics.ORGANIC_SPECIES if s in values_df and values_df[s].max() > 0]
-        if organic:
-            st.markdown("**Organic feeds and products in the outlet**")
+        for title, species in (
+            ("Organic feeds and products in the outlet", _co2_kinetics.ORGANIC_SPECIES),
+            ("Nonreacting tracers in the outlet", _co2_kinetics.TRACER_FEEDS),
+        ):
+            visible = [s for s in species if s in values_df and values_df[s].max() > 0]
+            if not visible:
+                continue
+            st.markdown(f"**{title}**")
             st.altair_chart(
-                alt.Chart(values_df[['time_hours', *organic]])
-                .transform_fold(organic, as_=['Species', 'ppm'])
+                alt.Chart(values_df[['time_hours', *visible]])
+                .transform_fold(visible, as_=['Species', 'ppm'])
                 .mark_line()
                 .encode(x=alt.X('time_hours:Q', title='Time (h)'),
                         y=alt.Y('ppm:Q', title='Outlet (ppm-mol)'), color='Species:N',
